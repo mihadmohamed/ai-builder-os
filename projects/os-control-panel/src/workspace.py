@@ -5026,6 +5026,7 @@ class ImplementationRun:
     attempt_version: int = 0
     attempt_started_at: str = ""
     heartbeat_at: str = ""
+    launch_state: str = ""
     blocking_window_ids: tuple[str, ...] = ()
     reset_credit_available: bool = False
     app_server_status: str = ""
@@ -7634,6 +7635,7 @@ def _implementation_run_from_dict(raw_run: dict[str, object]) -> ImplementationR
         attempt_version=int(raw_run.get("attempt_version", 0) or 0),
         attempt_started_at=str(raw_run.get("attempt_started_at", "")),
         heartbeat_at=str(raw_run.get("heartbeat_at", "")),
+        launch_state=str(raw_run.get("launch_state", "")),
         blocking_window_ids=tuple(str(value) for value in raw_run.get("blocking_window_ids", ()) if value),
         reset_credit_available=bool(raw_run.get("reset_credit_available", False)),
         app_server_status=str(raw_run.get("app_server_status", "")),
@@ -11969,6 +11971,26 @@ def reconcile_implementation_runs(project_name: str | None = None) -> list[Imple
             if status not in IMPLEMENTATION_PROCESS_STATES:
                 continue
 
+            if status == "QUEUED" and not str(run.get("attempt_id", "")).strip():
+                run["status"] = "FAILED"
+                run["finished_at"] = now
+                run["error"] = (
+                    "Legacy queued implementation run has no attempt identity and cannot be launched safely."
+                )
+                run["last_safe_error"] = run["error"]
+                run["events"] = next_event(run.get("events", []), "legacy_blank_attempt_rejected")
+                changed = True
+                continue
+
+            if (
+                status == "QUEUED"
+                and run.get("worker_pid") is None
+                and str(run.get("launch_state", "")) == "SCHEDULED"
+            ):
+                # A durable scheduled launch is owned by the supervisor. It is
+                # not a stale worker merely because no child has claimed it yet.
+                continue
+
             worker_pid = run.get("worker_pid")
             if worker_pid is not None:
                 try:
@@ -11977,6 +11999,18 @@ def reconcile_implementation_runs(project_name: str | None = None) -> list[Imple
                     worker_pid = None
 
             age_minutes = _iso_age_minutes(str(run.get("heartbeat_at") or run.get("started_at") or run.get("created_at") or ""))
+            if (
+                status == "QUEUED"
+                and worker_pid is None
+                and str(run.get("launch_state", "")) == "LAUNCHING"
+                and age_minutes is not None
+                and age_minutes >= IMPLEMENTATION_STALE_MINUTES
+            ):
+                run["launch_state"] = "SCHEDULED"
+                run["heartbeat_at"] = now
+                run["events"] = next_event(run.get("events", []), "unowned_launch_recovered")
+                changed = True
+                continue
             alive = _worker_process_alive(worker_pid)
             if alive:
                 identity_matches = _worker_process_matches_run(
@@ -13163,6 +13197,7 @@ def update_implementation_run(
     attempt_id: str | None = None,
     attempt_started_at: str | None = None,
     heartbeat_at: str | None = None,
+    launch_state: str | None = None,
     blocking_window_ids: tuple[str, ...] | None = None,
     reset_credit_available: bool | None = None,
     app_server_status: str | None = None,
@@ -13174,6 +13209,7 @@ def update_implementation_run(
     event: tuple[str, dict[str, object]] | None = None,
     expected_attempt_id: str | None = None,
     expected_statuses: tuple[str, ...] | None = None,
+    expected_launch_states: tuple[str, ...] | None = None,
     clear_worker_pid: bool = False,
 ) -> ImplementationRun:
     project_name = _implementation_project_for_run(run_id)
@@ -13189,6 +13225,10 @@ def update_implementation_run(
             value.upper() for value in expected_statuses
         }:
             raise RuntimeError("Implementation run state changed")
+        if expected_launch_states is not None and str(matching.get("launch_state", "")).upper() not in {
+            value.upper() for value in expected_launch_states
+        }:
+            raise RuntimeError("Implementation launch ownership changed")
 
         updates = {
             "status": status,
@@ -13215,6 +13255,7 @@ def update_implementation_run(
             "attempt_id": attempt_id,
             "attempt_started_at": attempt_started_at,
             "heartbeat_at": heartbeat_at,
+            "launch_state": launch_state,
             "blocking_window_ids": list(blocking_window_ids) if blocking_window_ids is not None else None,
             "reset_credit_available": reset_credit_available,
             "app_server_status": app_server_status,
@@ -13352,6 +13393,7 @@ def claim_waiting_implementation_resume(run_id: str) -> ImplementationRun | None
                 "attempt_version": int(matching.get("attempt_version", 0) or 0) + 1,
                 "attempt_started_at": now,
                 "heartbeat_at": now,
+                "launch_state": "SCHEDULED",
                 "wait_reason": "",
                 "wait_reason_code": "",
                 "retry_after": "",
@@ -13382,7 +13424,10 @@ def _spawn_implementation_worker(run: ImplementationRun) -> ImplementationRun:
                 pass
             minimal_env = {
                 key: value for key, value in os.environ.items()
-                if key in {"HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL", "CODEX_HOME", "AI_BUILDER_OS_RUNTIME_ROOT"}
+                if key in {
+                    "HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL",
+                    "CODEX_HOME", "AI_BUILDER_OS_RUNTIME_ROOT", "AI_BUILDER_OS_PROJECT_REGISTRY",
+                }
             }
             # The worker imports both the control-panel package and repository
             # tools.  Preserve only these known import roots rather than the
@@ -13408,18 +13453,106 @@ def _spawn_implementation_worker(run: ImplementationRun) -> ImplementationRun:
             event=("worker_spawn_failed", {}),
             expected_attempt_id=run.attempt_id,
             expected_statuses=("QUEUED",),
+            expected_launch_states=("LAUNCHING",),
         )
     try:
-        return update_implementation_run(
-            run.run_id,
-            worker_pid=process.pid,
-            event=("worker_spawned", {"attempt_id": run.attempt_id}),
-            expected_attempt_id=run.attempt_id,
-            expected_statuses=("QUEUED",),
-        )
+        return record_implementation_worker_spawn(run.run_id, run.attempt_id, process.pid)
     except Exception:
         process.terminate()
         raise
+
+
+def launch_scheduled_implementation(run_id: str) -> ImplementationRun:
+    """CAS-claim and launch one durable queued attempt exactly once."""
+    project_name = _implementation_project_for_run(run_id)
+    lock_name = project_name or "os-control-panel"
+    with project_lock(lock_name):
+        raw_runs = _load_implementation_runs(project_name)
+        matching = next((item for item in raw_runs if item.get("run_id") == run_id), None)
+        if matching is None:
+            raise ValueError(f"Implementation run not found: {run_id}")
+        if str(matching.get("status", "")).upper() != "QUEUED":
+            return _implementation_run_from_dict(matching)
+        if not str(matching.get("attempt_id", "")).strip():
+            matching.update(
+                {
+                    "status": "FAILED",
+                    "finished_at": datetime.now(timezone.utc).isoformat(),
+                    "error": "Legacy queued implementation run has no attempt identity and cannot be launched safely.",
+                }
+            )
+            matching["last_safe_error"] = matching["error"]
+            matching["events"] = next_event(matching.get("events", []), "legacy_blank_attempt_rejected")
+            _save_implementation_runs(raw_runs, project_name)
+            return _implementation_run_from_dict(matching)
+        if matching.get("worker_pid") is not None or str(matching.get("launch_state", "")) != "SCHEDULED":
+            return _implementation_run_from_dict(matching)
+        matching["launch_state"] = "LAUNCHING"
+        matching["events"] = next_event(
+            matching.get("events", []), "worker_launch_claimed", attempt_id=matching["attempt_id"]
+        )
+        _save_implementation_runs(raw_runs, project_name)
+        claimed = _implementation_run_from_dict(matching)
+    return _spawn_implementation_worker(claimed)
+
+
+def bind_implementation_worker(run_id: str, attempt_id: str, worker_pid: int) -> ImplementationRun:
+    """Let the exact spawned child assert ownership before doing external work."""
+    if worker_pid <= 0:
+        raise ValueError("Managed worker PID must be positive")
+    project_name = _implementation_project_for_run(run_id)
+    lock_name = project_name or "os-control-panel"
+    with project_lock(lock_name):
+        raw_runs = _load_implementation_runs(project_name)
+        matching = next((item for item in raw_runs if item.get("run_id") == run_id), None)
+        if matching is None:
+            raise ValueError(f"Implementation run not found: {run_id}")
+        if str(matching.get("status", "")).upper() != "QUEUED" or str(matching.get("attempt_id", "")) != attempt_id:
+            raise RuntimeError("Stale implementation attempt")
+        launch_state = str(matching.get("launch_state", ""))
+        if launch_state not in {"LAUNCHING", "SPAWNED", "OWNED"}:
+            raise RuntimeError("Managed implementation launch is not claimable")
+        current_pid = matching.get("worker_pid")
+        if current_pid is not None and int(current_pid) != worker_pid:
+            raise RuntimeError("Managed implementation attempt is owned by another worker")
+        now = datetime.now(timezone.utc).isoformat()
+        matching.update({"worker_pid": worker_pid, "heartbeat_at": now, "launch_state": "OWNED"})
+        matching["events"] = next_event(
+            matching.get("events", []), "worker_child_bound", attempt_id=attempt_id
+        )
+        _save_implementation_runs(raw_runs, project_name)
+        return _implementation_run_from_dict(matching)
+
+
+def record_implementation_worker_spawn(run_id: str, attempt_id: str, worker_pid: int) -> ImplementationRun:
+    """Persist the spawned PID without overriding a faster child's ownership claim."""
+    project_name = _implementation_project_for_run(run_id)
+    lock_name = project_name or "os-control-panel"
+    with project_lock(lock_name):
+        raw_runs = _load_implementation_runs(project_name)
+        matching = next((item for item in raw_runs if item.get("run_id") == run_id), None)
+        if matching is None:
+            raise ValueError(f"Implementation run not found: {run_id}")
+        if str(matching.get("status", "")).upper() != "QUEUED" or str(matching.get("attempt_id", "")) != attempt_id:
+            raise RuntimeError("Stale implementation attempt")
+        current_pid = matching.get("worker_pid")
+        launch_state = str(matching.get("launch_state", ""))
+        if launch_state == "OWNED" and current_pid is not None and int(current_pid) == worker_pid:
+            return _implementation_run_from_dict(matching)
+        if launch_state != "LAUNCHING" or current_pid is not None:
+            raise RuntimeError("Implementation launch ownership changed")
+        matching.update(
+            {
+                "worker_pid": worker_pid,
+                "heartbeat_at": datetime.now(timezone.utc).isoformat(),
+                "launch_state": "SPAWNED",
+            }
+        )
+        matching["events"] = next_event(
+            matching.get("events", []), "worker_spawned", attempt_id=attempt_id
+        )
+        _save_implementation_runs(raw_runs, project_name)
+        return _implementation_run_from_dict(matching)
 
 
 def retry_waiting_implementation(run_id: str, *, force: bool = False) -> ImplementationRun:
@@ -13446,7 +13579,7 @@ def retry_waiting_implementation(run_id: str, *, force: bool = False) -> Impleme
     claimed = claim_waiting_implementation_resume(run_id)
     if claimed is None:
         return next(item for item in list_implementation_runs() if item.run_id == run_id)
-    return _spawn_implementation_worker(claimed)
+    return launch_scheduled_implementation(claimed.run_id)
 
 
 def register_controller_implementation_run(
@@ -13455,16 +13588,24 @@ def register_controller_implementation_run(
     *,
     queue_request_id: str = "",
     authorization_id: str = "",
+    initial_attempt: bool = False,
+    run_id: str = "",
+    attempt_id: str = "",
+    _lock_held: bool = False,
 ) -> ImplementationRun:
     """Register or reuse one logical run without starting model execution."""
     if not implementation_entry_allowed(record):
         raise ValueError(f"{record.id} is not eligible for UI-initiated implementation.")
-    reconcile_implementation_runs(project_name)
-    run_id = str(uuid4())
+    if not _lock_held:
+        reconcile_implementation_runs(project_name)
+    assigned_run_id = run_id.strip() or str(uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
+    assigned_attempt_id = attempt_id.strip() or (str(uuid4()) if initial_attempt else "")
+    if assigned_attempt_id and not initial_attempt:
+        raise ValueError("An explicit attempt identity requires an initial managed attempt")
     log_dir = _implementation_log_dir(project_name)
-    output_path = log_dir / f"{run_id}-last-message.txt"
-    log_path = log_dir / f"{run_id}.log"
+    output_path = log_dir / f"{assigned_run_id}-last-message.txt"
+    log_path = log_dir / f"{assigned_run_id}.log"
     lineage = _implementation_authorization_lineage(project_name, record)
     if queue_request_id:
         lineage["queue_request_id"] = queue_request_id
@@ -13472,7 +13613,7 @@ def register_controller_implementation_run(
         lineage["authorization_id"] = authorization_id
         lineage["authorization_mode"] = "sealed_controller_handoff"
     raw_run = {
-        "run_id": run_id,
+        "run_id": assigned_run_id,
         "project_name": project_name,
         "requirement_id": record.id,
         "requirement_title": record.title,
@@ -13497,17 +13638,23 @@ def register_controller_implementation_run(
         "last_attempt_at": "",
         "last_exit_code": None,
         "last_safe_error": "",
-        "attempt_id": "",
-        "attempt_version": 0,
-        "attempt_started_at": "",
-        "heartbeat_at": "",
+        "attempt_id": assigned_attempt_id,
+        "attempt_version": 1 if assigned_attempt_id else 0,
+        "attempt_started_at": created_at if assigned_attempt_id else "",
+        "heartbeat_at": created_at if assigned_attempt_id else "",
+        "launch_state": "SCHEDULED" if assigned_attempt_id else "",
         "blocking_window_ids": [],
         "reset_credit_available": False,
         "app_server_status": "unknown",
-        "events": next_event([], "implementation_queued"),
+        "events": next_event(
+            next_event([], "implementation_queued"),
+            "initial_attempt_scheduled",
+            attempt_id=assigned_attempt_id,
+        ) if assigned_attempt_id else next_event([], "implementation_queued"),
         **lineage,
     }
-    with project_lock(project_name):
+
+    def register_locked() -> ImplementationRun:
         raw_runs = _load_implementation_runs(project_name)
         reusable = next(
             (
@@ -13520,6 +13667,10 @@ def register_controller_implementation_run(
             None,
         )
         if reusable is not None:
+            if run_id and str(reusable.get("run_id", "")) != assigned_run_id:
+                raise RuntimeError("Managed handoff run identity conflicts with active continuity")
+            if attempt_id and str(reusable.get("attempt_id", "")) != assigned_attempt_id:
+                raise RuntimeError("Managed handoff attempt identity conflicts with active continuity")
             return _implementation_run_from_dict(reusable)
         active_raw = next(
             (
@@ -13536,8 +13687,12 @@ def register_controller_implementation_run(
             )
         raw_runs.append(raw_run)
         _save_implementation_runs(raw_runs, project_name)
+        return _implementation_run_from_dict(raw_run)
 
-    return _implementation_run_from_dict(raw_run)
+    if _lock_held:
+        return register_locked()
+    with project_lock(project_name):
+        return register_locked()
 
 
 def start_requirement_implementation(project_name: str, record: RequirementRecord) -> ImplementationRun:

@@ -67,6 +67,61 @@ class PMEvidenceTests(unittest.TestCase):
             self.assertFalse(source.available)
             self.assertIn(kind, packet.missing_sources)
 
+    def test_task_plan_history_is_target_aware_newest_first_and_measured(self) -> None:
+        history = []
+        for index in range(18):
+            history.append({
+                "event_id": f"target-{index}",
+                "event_type": "workflow_event",
+                "summary": f"R1 target event {index}",
+                "requirement_id": "R1",
+                "recorded_at": f"2026-07-21T00:{index:02d}:00+00:00",
+                "proposal_id": "proposal-r1" if index in {4, 5} else "",
+            })
+        history.extend({
+            "event_id": f"other-{index}",
+            "event_type": "workflow_event",
+            "summary": f"R11 unrelated event {index}",
+            "requirement_id": "R11",
+            "recorded_at": f"2026-07-21T01:{index:02d}:00+00:00",
+        } for index in range(8))
+        history.append({
+            "event_id": "lineage",
+            "event_type": "pm_proposal_approved",
+            "proposal_id": "proposal-r1",
+            "summary": "Approved candidate.",
+            "recorded_at": "2026-07-21T02:00:00+00:00",
+        })
+        (self.project / "product" / "history.jsonl").write_text(
+            "\n".join(json.dumps(item) for item in history) + "\n", encoding="utf-8"
+        )
+
+        packet = PMModeEvidencePacket.model_validate(
+            WorkflowController().build_pm_evidence_packet("pm-evidence-demo", "task_plan", ["R1"])
+        )
+        source = next(item for item in packet.sources if item.kind == "product_history")
+        self.assertEqual(source.selection_policy, "target-aware-newest-first.v1")
+        self.assertEqual(len(source.references), 12)
+        self.assertEqual(source.references[0]["id"], "lineage")
+        self.assertEqual(source.omitted_count, len(history) - 12)
+        self.assertGreater(source.reference_payload_size, 0)
+        self.assertEqual(source.reference_payload_unit, "bytes")
+        self.assertTrue(all(not item["id"].startswith("other-") for item in source.references))
+
+    def test_legacy_evidence_source_contract_remains_loadable(self) -> None:
+        source = PMModeEvidencePacket.model_validate({
+            "project_name": "pm-evidence-demo",
+            "mode": "task_plan",
+            "sources": [{
+                "kind": "product_history", "configured": True, "available": True,
+                "source_id": "canonical:product_history", "references": [{"id": "old"}],
+            }],
+            "missing_sources": [],
+        }).sources[0]
+        self.assertEqual(source.selection_policy, "")
+        self.assertEqual(source.omitted_count, 0)
+        self.assertEqual(source.reference_payload_size, 0)
+
     def test_configured_source_is_bounded_and_filters_private_fields(self) -> None:
         evidence = self.project / "product" / "evidence"
         evidence.mkdir()

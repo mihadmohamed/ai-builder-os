@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+import json
 import tempfile
 import unittest
 import os
@@ -8,6 +11,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import control_plane.storage as storage
+import control_plane.service as service_module
+import workspace
 from control_plane import WorkflowController
 from pm_contract import PMDecisionEnvelope, PMRequirementChange, PMTaskChange, PMWorkRequestPayload
 from workspace import (
@@ -201,6 +206,145 @@ class ControlPlaneTests(unittest.TestCase):
                 controller.recover_implementation_lease("demo", original.run_id, expected_seal="wrong", actor="product-director")
         self.assertEqual(controller.record_implementation_evidence("demo", original.run_id, original.lease_token, summary="valid", files_changed=[], tests=[])["status"], "COMPLETED")
 
+    def test_rendered_chat_recovery_is_exact_single_use_and_token_private(self) -> None:
+        record = RequirementRecord("R1", "Shared workflow", "NEW", "HIGH", "S", "Implement it")
+        controller = WorkflowController()
+        with patch("workspace.load_requirement_document", return_value=RequirementDocument("", (record,), (), "")):
+            original = controller.claim_implementation("demo", "R1", executor="codex")
+            fallback = controller.prepare_implementation_lease_recovery_chat_fallback(
+                "demo", original.run_id
+            )
+            recovered = controller.decide_implementation_lease_recovery_chat_fallback(
+                "demo", original.run_id,
+                expected_seal=fallback["sealed_payload_sha256"],
+                decision="approve", actor="product-director-chat",
+            )
+
+        self.assertIn(original.run_id, fallback["markdown"])
+        self.assertIn(fallback["sealed_payload_sha256"], fallback["markdown"])
+        self.assertNotIn(original.lease_token, fallback["markdown"])
+        self.assertNotEqual(original.run_id, recovered.run_id)
+        persisted = next((self.root / "runtime").rglob("implementation_recovery_approvals.json")).read_text()
+        self.assertNotIn(original.lease_token, persisted)
+        self.assertNotIn(recovered.lease_token, persisted)
+        self.assertIn('"status": "APPROVED"', persisted)
+        event = controller.history("demo")[-1]
+        self.assertEqual(event["event_type"], "implementation_lease_recovered")
+        self.assertEqual(event["recovery_source"], "sealed_chat_fallback")
+        with self.assertRaisesRegex(ValueError, "already APPROVED"):
+            controller.decide_implementation_lease_recovery_chat_fallback(
+                "demo", original.run_id,
+                expected_seal=fallback["sealed_payload_sha256"],
+                decision="approve", actor="product-director-chat",
+            )
+
+    def test_chat_recovery_fails_closed_without_render_or_after_source_drift(self) -> None:
+        record = RequirementRecord("R1", "Shared workflow", "NEW", "HIGH", "S", "Implement it")
+        controller = WorkflowController()
+        with patch("workspace.load_requirement_document", return_value=RequirementDocument("", (record,), (), "")):
+            original = controller.claim_implementation("demo", "R1", executor="codex")
+            descriptor = controller.describe_implementation_lease_recovery("demo", original.run_id)
+            with self.assertRaisesRegex(ValueError, "not rendered"):
+                controller.decide_implementation_lease_recovery_chat_fallback(
+                    "demo", original.run_id,
+                    expected_seal=descriptor["sealed_payload_sha256"],
+                    decision="approve", actor="product-director-chat",
+                )
+            fallback = controller.prepare_implementation_lease_recovery_chat_fallback(
+                "demo", original.run_id
+            )
+            requirements = self.root / "projects" / "demo" / "product" / "requirements.md"
+            requirements.write_text(requirements.read_text() + "\n<!-- source drift -->\n")
+            with self.assertRaisesRegex(ValueError, "stale"):
+                controller.decide_implementation_lease_recovery_chat_fallback(
+                    "demo", original.run_id,
+                    expected_seal=fallback["sealed_payload_sha256"],
+                    decision="approve", actor="product-director-chat",
+                )
+
+        runs = json.loads(next((self.root / "runtime").rglob("interactive_runs.json")).read_text())
+        self.assertEqual([item["status"] for item in runs], ["CLAIMED"])
+
+    def test_chat_recovery_rejects_wrong_seal_run_and_expired_lease(self) -> None:
+        record = RequirementRecord("R1", "Shared workflow", "NEW", "HIGH", "S", "Implement it")
+        controller = WorkflowController()
+        with patch("workspace.load_requirement_document", return_value=RequirementDocument("", (record,), (), "")):
+            original = controller.claim_implementation("demo", "R1", executor="codex")
+            fallback = controller.prepare_implementation_lease_recovery_chat_fallback(
+                "demo", original.run_id
+            )
+            with self.assertRaisesRegex(ValueError, "not rendered"):
+                controller.decide_implementation_lease_recovery_chat_fallback(
+                    "demo", original.run_id, expected_seal="f" * 64,
+                    decision="approve", actor="product-director-chat",
+                )
+            with self.assertRaisesRegex(ValueError, "not rendered"):
+                controller.decide_implementation_lease_recovery_chat_fallback(
+                    "demo", "wrong-run", expected_seal=fallback["sealed_payload_sha256"],
+                    decision="approve", actor="product-director-chat",
+                )
+            run_store = next((self.root / "runtime").rglob("interactive_runs.json"))
+            runs = json.loads(run_store.read_text())
+            runs[0]["expires_at"] = "2000-01-01T00:00:00+00:00"
+            storage.atomic_write_json(run_store, runs)
+            with self.assertRaisesRegex(ValueError, "Expired"):
+                controller.decide_implementation_lease_recovery_chat_fallback(
+                    "demo", original.run_id,
+                    expected_seal=fallback["sealed_payload_sha256"],
+                    decision="approve", actor="product-director-chat",
+                )
+
+    def test_chat_recovery_rejection_closes_fallback_without_revoking_lease(self) -> None:
+        record = RequirementRecord("R1", "Shared workflow", "NEW", "HIGH", "S", "Implement it")
+        controller = WorkflowController()
+        with patch("workspace.load_requirement_document", return_value=RequirementDocument("", (record,), (), "")):
+            original = controller.claim_implementation("demo", "R1", executor="codex")
+            fallback = controller.prepare_implementation_lease_recovery_chat_fallback(
+                "demo", original.run_id
+            )
+            rejected = controller.decide_implementation_lease_recovery_chat_fallback(
+                "demo", original.run_id,
+                expected_seal=fallback["sealed_payload_sha256"],
+                decision="reject", actor="product-director-chat",
+            )
+
+        self.assertEqual(rejected["status"], "REJECTED")
+        self.assertEqual(
+            controller.record_implementation_evidence(
+                "demo", original.run_id, original.lease_token,
+                summary="Original lease remains valid.", files_changed=[], tests=[],
+            )["status"],
+            "COMPLETED",
+        )
+
+    def test_concurrent_chat_recovery_approvals_mint_only_one_lease(self) -> None:
+        record = RequirementRecord("R1", "Shared workflow", "NEW", "HIGH", "S", "Implement it")
+        controller = WorkflowController()
+        with patch("workspace.load_requirement_document", return_value=RequirementDocument("", (record,), (), "")):
+            original = controller.claim_implementation("demo", "R1", executor="codex")
+            fallback = controller.prepare_implementation_lease_recovery_chat_fallback(
+                "demo", original.run_id
+            )
+
+            def approve() -> str:
+                try:
+                    result = controller.decide_implementation_lease_recovery_chat_fallback(
+                        "demo", original.run_id,
+                        expected_seal=fallback["sealed_payload_sha256"],
+                        decision="approve", actor="product-director-chat",
+                    )
+                    return result.run_id
+                except ValueError as exc:
+                    return str(exc)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes = list(pool.map(lambda _: approve(), range(2)))
+
+        runs = json.loads(next((self.root / "runtime").rglob("interactive_runs.json")).read_text())
+        self.assertEqual(sum(item["status"] == "REVOKED" for item in runs), 1)
+        self.assertEqual(sum(item["status"] == "CLAIMED" for item in runs), 1)
+        self.assertEqual(sum("already APPROVED" in item for item in outcomes), 1)
+
     def test_major_ui_claim_carries_mockup_first_stop_instruction(self) -> None:
         record = RequirementRecord(
             "R1",
@@ -357,17 +501,415 @@ class ControlPlaneTests(unittest.TestCase):
         )
         controller.claim_codex_work_request("demo", request.request_id, actor="codex")
 
-        first = controller.register_managed_implementation_handoff(
-            "demo", request.request_id, actor="codex"
-        )
-        second = controller.register_managed_implementation_handoff(
-            "demo", request.request_id, actor="codex"
-        )
+        process = SimpleNamespace(pid=321, terminate=unittest.mock.Mock())
+        with (
+            patch.object(workspace.subprocess, "Popen", return_value=process) as popen,
+            patch.object(workspace, "_worker_process_alive", return_value=True),
+            patch.object(workspace, "_worker_process_matches_run", return_value=True),
+        ):
+            first = controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
+            second = controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
 
         self.assertEqual(first["run_id"], second["run_id"])
+        self.assertTrue(first["attempt_id"])
+        self.assertEqual(first["attempt_version"], 1)
+        popen.assert_called_once()
         self.assertEqual(first["queue_request_id"], request.request_id)
         bound = controller.list_codex_work_requests("demo", statuses=("CLAIMED_BY_CODEX",))[0]
         self.assertEqual(bound.implementation_run_id, first["run_id"])
+
+    def test_managed_handoff_repairs_same_identities_after_prepared_crash(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="managed-prepared-crash",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+
+        with patch.object(
+            workspace, "register_controller_implementation_run",
+            side_effect=RuntimeError("controlled crash after PREPARED"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "controlled crash"):
+                controller.register_managed_implementation_handoff(
+                    "demo", request.request_id, actor="codex"
+                )
+        prepared = json.loads(
+            (storage.control_data_dir("demo") / "codex_work_requests.json").read_text()
+        )[0]
+        self.assertEqual(prepared["handoff_state"], "PREPARED")
+        self.assertTrue(prepared["implementation_run_id"])
+        self.assertTrue(prepared["managed_attempt_id"])
+
+        process = SimpleNamespace(pid=321, terminate=unittest.mock.Mock())
+        with patch.object(workspace.subprocess, "Popen", return_value=process):
+            repaired = controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
+        self.assertEqual(repaired["run_id"], prepared["implementation_run_id"])
+        self.assertEqual(repaired["attempt_id"], prepared["managed_attempt_id"])
+        self.assertEqual(len(workspace.list_implementation_runs("demo")), 1)
+
+    def test_concurrent_managed_handoff_creates_one_run_attempt_and_worker(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="managed-concurrent-handoff",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        process = SimpleNamespace(pid=321, terminate=unittest.mock.Mock())
+
+        def handoff(_):
+            return controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
+
+        with (
+            patch.object(workspace.subprocess, "Popen", return_value=process) as popen,
+            patch.object(workspace, "_worker_process_alive", return_value=True),
+            patch.object(workspace, "_worker_process_matches_run", return_value=True),
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(handoff, range(2)))
+
+        self.assertEqual({item["run_id"] for item in results}, {results[0]["run_id"]})
+        self.assertEqual({item["attempt_id"] for item in results}, {results[0]["attempt_id"]})
+        self.assertEqual(len(workspace.list_implementation_runs("demo")), 1)
+        popen.assert_called_once()
+
+    def test_managed_handoff_repairs_history_after_run_write_crash(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="managed-run-write-crash",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        writes = 0
+        real_write = service_module.atomic_write_json
+
+        def crash_on_managed_write(path, payload):
+            nonlocal writes
+            writes += 1
+            if writes == 2:
+                raise RuntimeError("controlled crash before MANAGED")
+            return real_write(path, payload)
+
+        with patch.object(service_module, "atomic_write_json", side_effect=crash_on_managed_write):
+            with self.assertRaisesRegex(RuntimeError, "controlled crash"):
+                controller.register_managed_implementation_handoff(
+                    "demo", request.request_id, actor="codex"
+                )
+        prepared = json.loads(
+            (storage.control_data_dir("demo") / "codex_work_requests.json").read_text()
+        )[0]
+        persisted_run = workspace.list_implementation_runs("demo")[0]
+        self.assertEqual(prepared["handoff_state"], "PREPARED")
+        self.assertEqual(persisted_run.run_id, prepared["implementation_run_id"])
+
+        process = SimpleNamespace(pid=321, terminate=unittest.mock.Mock())
+        with patch.object(workspace.subprocess, "Popen", return_value=process):
+            repaired = controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
+        self.assertEqual(repaired["run_id"], persisted_run.run_id)
+        self.assertEqual(repaired["attempt_id"], persisted_run.attempt_id)
+        self.assertEqual(len(workspace.list_implementation_runs("demo")), 1)
+
+    def test_direct_claim_is_excluded_while_exact_managed_child_may_claim(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="managed-claim-exclusion",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        process = SimpleNamespace(pid=321, terminate=unittest.mock.Mock())
+        with patch.object(workspace.subprocess, "Popen", return_value=process):
+            run = controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
+        workspace.bind_implementation_worker(run["run_id"], run["attempt_id"], 321)
+
+        request_store = storage.control_data_dir("demo") / "codex_work_requests.json"
+        stored_requests = json.loads(request_store.read_text())
+        stored_requests[0]["claim_expires_at"] = "2020-01-01T00:00:00+00:00"
+        request_store.write_text(json.dumps(stored_requests))
+        prepared = controller.prepare_managed_implementation_attempt(
+            "demo", run["run_id"], run["attempt_id"]
+        )
+        self.assertEqual(prepared["state"], "READY_FOR_FRESH_CLAIM")
+        renewed = json.loads(request_store.read_text())[0]
+        self.assertGreater(
+            datetime.fromisoformat(renewed["claim_expires_at"]),
+            datetime.now(timezone.utc),
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "owned by an active managed continuity run"):
+            controller.claim_implementation("demo", "R1", executor="codex")
+
+        packet = controller.claim_implementation(
+            "demo", "R1", executor="managed_codex_exec",
+            idempotency_key=f"managed-attempt:{run['run_id']}:{run['attempt_id']}",
+            continuity_run_id=run["run_id"], attempt_id=run["attempt_id"],
+        )
+        self.assertEqual(packet.requirement_id, "R1")
+
+    def test_managed_handoff_rejects_an_active_direct_implementation_lease(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="managed-direct-conflict",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        controller.claim_implementation("demo", "R1", executor="codex")
+
+        with self.assertRaisesRegex(RuntimeError, "active direct implementation lease"):
+            controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
+
+        self.assertEqual(workspace.list_implementation_runs("demo"), [])
+
+    def test_controller_terminal_evidence_repairs_continuity_and_queue(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="managed-terminal-repair",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        process = SimpleNamespace(pid=321, terminate=unittest.mock.Mock())
+        with patch.object(workspace.subprocess, "Popen", return_value=process):
+            run = controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
+        workspace.bind_implementation_worker(run["run_id"], run["attempt_id"], 321)
+        packet = controller.claim_implementation(
+            "demo", "R1", executor="managed_codex_exec",
+            idempotency_key=f"managed-attempt:{run['run_id']}:{run['attempt_id']}",
+            continuity_run_id=run["run_id"], attempt_id=run["attempt_id"],
+        )
+        workspace.update_implementation_run(
+            run["run_id"], controller_run_id=packet.run_id,
+            expected_attempt_id=run["attempt_id"], expected_statuses=("QUEUED",),
+        )
+        controller.record_implementation_evidence(
+            "demo", packet.run_id, packet.lease_token,
+            summary="Controller evidence committed before the worker exited.",
+            files_changed=[], tests=[], status="FAILED",
+        )
+
+        self.assertGreater(controller.reconcile_managed_implementation_terminals("demo"), 0)
+        repaired_run = workspace.list_implementation_runs("demo")[0]
+        repaired_request = controller.list_codex_work_requests("demo")[0]
+        self.assertEqual(repaired_run.status, "FAILED")
+        self.assertEqual(repaired_request.status, "FAILED")
+        self.assertEqual(repaired_request.implementation_run_id, packet.run_id)
+        self.assertEqual(controller.reconcile_managed_implementation_terminals("demo"), 0)
+
+        marker = json.loads(
+            (storage.control_data_dir("demo") / "codex_work_requests.json").read_text()
+        )[0]["resolution_idempotency_key"]
+        history_path = self.root / "projects" / "demo" / "product" / "history.jsonl"
+        retained = [
+            line for line in history_path.read_text(encoding="utf-8").splitlines()
+            if json.loads(line).get("idempotency_key") != marker
+        ]
+        history_path.write_text("\n".join(retained) + "\n", encoding="utf-8")
+
+        self.assertEqual(controller.reconcile_managed_implementation_terminals("demo"), 0)
+        repaired_events = [
+            item for item in controller.history("demo", limit=100)
+            if item.get("idempotency_key") == marker
+        ]
+        self.assertEqual(len(repaired_events), 1)
+        controller.reconcile_managed_implementation_terminals("demo")
+        self.assertEqual(
+            len([
+                item for item in controller.history("demo", limit=100)
+                if item.get("idempotency_key") == marker
+            ]),
+            1,
+        )
+
+    def test_late_continuity_failure_cannot_overwrite_completed_queue_request(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="managed-terminal-immutable",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        process = SimpleNamespace(pid=321, terminate=unittest.mock.Mock())
+        with patch.object(workspace.subprocess, "Popen", return_value=process):
+            run = controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
+        controller.resolve_codex_work_request(
+            "demo", request.request_id, actor="codex", status="COMPLETED",
+            summary="The first terminal result is complete.",
+            implementation_run_id="controller-completed-run",
+        )
+        continuity = workspace._load_implementation_runs("demo")
+        continuity[0].update(
+            {
+                "status": "FAILED",
+                "last_safe_error": "A late stale-worker reconciliation failed.",
+                "events": [{"event": "worker_reconciled_failed"}],
+            }
+        )
+        workspace._save_implementation_runs(continuity, "demo")
+
+        self.assertEqual(controller.reconcile_managed_implementation_terminals("demo"), 0)
+        resolved = controller.list_codex_work_requests("demo")[0]
+        self.assertEqual(resolved.status, "COMPLETED")
+        self.assertEqual(resolved.implementation_run_id, "controller-completed-run")
+
+    def test_first_terminal_history_repairs_mutable_request_drift_once(self) -> None:
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Complete general work.", requested_by="test", source="unit",
+            idempotency_key="first-terminal-history-repair",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        controller.resolve_codex_work_request(
+            "demo", request.request_id, actor="codex", status="COMPLETED",
+            summary="Original completion.", implementation_run_id="original-run",
+        )
+        request_store = storage.control_data_dir("demo") / "codex_work_requests.json"
+        requests = json.loads(request_store.read_text(encoding="utf-8"))
+        requests[0].update(
+            {
+                "status": "FAILED",
+                "summary": "Later conflicting failure.",
+                "implementation_run_id": "later-run",
+            }
+        )
+        storage.atomic_write_json(request_store, requests)
+
+        self.assertEqual(controller.reconcile_managed_implementation_terminals("demo"), 1)
+        repaired = controller.list_codex_work_requests("demo")[0]
+        self.assertEqual(repaired.status, "COMPLETED")
+        self.assertEqual(repaired.summary, "Original completion.")
+        self.assertEqual(repaired.implementation_run_id, "original-run")
+        self.assertEqual(controller.reconcile_managed_implementation_terminals("demo"), 0)
+        repairs = [
+            item for item in controller.history("demo", limit=100)
+            if item.get("event_type") == "codex_work_terminal_conflict_repaired"
+        ]
+        self.assertEqual(len(repairs), 1)
+
+    def test_spawn_failure_terminalizes_bound_queue_without_controller_lease(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="managed-spawn-failure",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+
+        with patch.object(workspace.subprocess, "Popen", side_effect=OSError("spawn denied")):
+            run = controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
+
+        resolved = controller.list_codex_work_requests("demo")[0]
+        self.assertEqual(run["status"], "FAILED")
+        self.assertEqual(resolved.status, "FAILED")
+        self.assertEqual(resolved.implementation_run_id, run["run_id"])
+        self.assertNotIn("lease", resolved.summary.lower())
+
+    def test_claim_remains_managed_only_when_bound_continuity_failed_early(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="managed-failed-owner",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        process = SimpleNamespace(pid=321, terminate=unittest.mock.Mock())
+        with patch.object(workspace.subprocess, "Popen", return_value=process):
+            run = controller.register_managed_implementation_handoff(
+                "demo", request.request_id, actor="codex"
+            )
+        workspace.update_implementation_run(
+            run["run_id"], status="FAILED", finished_at=datetime.now(timezone.utc).isoformat(),
+            expected_attempt_id=run["attempt_id"], expected_statuses=("QUEUED",),
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "owned by an active managed continuity run"):
+            controller.claim_implementation("demo", "R1", executor="codex")
 
     def test_requirement_approval_queues_implementation_without_task_approval(self) -> None:
         self.write_canonical_project()

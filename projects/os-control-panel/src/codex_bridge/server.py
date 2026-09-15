@@ -989,18 +989,57 @@ async def recover_implementation_lease(
     try:
         result = await context.elicit(message=_native_form_message(descriptor), schema=NativeApprovalForm)
     except Exception as exc:
-        return {"status": "FALLBACK_REQUIRED", "run_id": run_id, "detail": f"Native confirmation was unavailable; no lease changed ({type(exc).__name__})."}
+        fallback = controller.prepare_implementation_lease_recovery_chat_fallback(
+            project_name, run_id
+        )
+        return {"status": "FALLBACK_REQUIRED", "run_id": run_id, "detail": f"Native confirmation was unavailable; no lease changed ({type(exc).__name__}).", "chat_fallback": fallback}
     if _elicitation_action(result) != "accept":
-        return {"status": "UNCHANGED", "run_id": run_id, "detail": "Native confirmation was cancelled; no lease changed."}
+        fallback = controller.prepare_implementation_lease_recovery_chat_fallback(
+            project_name, run_id
+        )
+        return {"status": "FALLBACK_REQUIRED", "run_id": run_id, "detail": "Native confirmation was cancelled; no lease changed.", "chat_fallback": fallback}
     try:
         form = NativeApprovalForm.model_validate(getattr(result, "data", None))
     except Exception:
-        return {"status": "UNCHANGED", "run_id": run_id, "detail": "Native confirmation was malformed; no lease changed."}
+        fallback = controller.prepare_implementation_lease_recovery_chat_fallback(
+            project_name, run_id
+        )
+        return {"status": "FALLBACK_REQUIRED", "run_id": run_id, "detail": "Native confirmation was malformed; no lease changed.", "chat_fallback": fallback}
     if form.decision != "approve":
         return {"status": "UNCHANGED", "run_id": run_id, "detail": "Recovery was rejected; no lease changed."}
     return controller.recover_implementation_lease(
         project_name, run_id, expected_seal=descriptor["sealed_payload_sha256"], actor="product-director-via-codex"
     ).to_dict()
+
+
+@instrumented_tool(annotations=COORDINATION_TOOL)
+def render_implementation_lease_recovery_chat_fallback(
+    project_name: str,
+    run_id: str,
+) -> dict[str, Any]:
+    """Render and persist one exact active-lease recovery action for chat review."""
+    return _controller().prepare_implementation_lease_recovery_chat_fallback(
+        project_name, run_id
+    )
+
+
+@instrumented_tool(annotations=COORDINATION_TOOL)
+def decide_implementation_lease_recovery_chat_fallback(
+    project_name: str,
+    run_id: str,
+    sealed_payload_sha256: str,
+    decision: Literal["approve", "reject"],
+    actor: str = "product-director-via-chat",
+) -> dict[str, Any]:
+    """Apply one exact sealed chat recovery decision after its visible rendering."""
+    result = _controller().decide_implementation_lease_recovery_chat_fallback(
+        project_name,
+        run_id,
+        expected_seal=sealed_payload_sha256,
+        decision=decision,
+        actor=actor,
+    )
+    return result.to_dict() if hasattr(result, "to_dict") else result
 
 
 @instrumented_tool(annotations=COORDINATION_TOOL)

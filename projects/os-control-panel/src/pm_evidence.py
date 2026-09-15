@@ -32,6 +32,22 @@ SAFE_REFERENCE_FIELDS = (
 )
 MAX_SOURCE_BYTES = 64_000
 MAX_REFERENCES = 50
+TASK_PLAN_HISTORY_MAX_REFERENCES = 12
+LEGACY_HISTORY_SELECTION_POLICY = "chronological-first-50.v1"
+TASK_PLAN_HISTORY_SELECTION_POLICY = "target-aware-newest-first.v1"
+LINEAGE_ID_FIELDS = (
+    "proposal_id",
+    "authorization_proposal_id",
+    "retry_authorization_id",
+    "request_id",
+    "origin_request_id",
+    "run_id",
+    "implementation_run_id",
+    "diagnosis_id",
+    "signal_id",
+)
+TARGET_ID_FIELDS = ("requirement_id", "review_target_id")
+TARGET_TEXT_FIELDS = ("summary", "intent", "approval_summary", "task", "blocking_reason")
 EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
 SECRET_RE = re.compile(r"(?i)\b(api[_ -]?key|token|password|secret)\s*[:=]\s*\S+")
 
@@ -62,6 +78,59 @@ def _history_reference(event: dict[str, Any]) -> dict[str, Any]:
             "requirement_id": event.get("requirement_id", ""),
         }
     )
+
+
+def _serialized_size(value: object) -> int:
+    return len(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def _event_lineage_ids(event: dict[str, Any]) -> set[str]:
+    return {
+        str(event.get(field, "")).strip()
+        for field in LINEAGE_ID_FIELDS
+        if str(event.get(field, "")).strip()
+    }
+
+
+def _mentions_exact_target(event: dict[str, Any], target_ids: set[str]) -> bool:
+    for field in TARGET_ID_FIELDS:
+        if str(event.get(field, "")).strip() in target_ids:
+            return True
+    listed = event.get("target_requirement_ids", [])
+    if isinstance(listed, list) and target_ids.intersection(str(item).strip() for item in listed):
+        return True
+    text = " ".join(str(event.get(field, "")) for field in TARGET_TEXT_FIELDS)
+    return any(
+        re.search(rf"(?<![A-Za-z0-9_-]){re.escape(target_id)}(?![A-Za-z0-9_-])", text)
+        for target_id in target_ids
+    )
+
+
+def _target_aware_history(
+    history: list[dict[str, Any]], target_ids: set[str]
+) -> tuple[list[dict[str, Any]], int]:
+    """Select exact target and linked authorization events without inferring missing identity."""
+    selected_indexes = {
+        index for index, event in enumerate(history) if _mentions_exact_target(event, target_ids)
+    }
+    lineage_ids = set().union(*(_event_lineage_ids(history[index]) for index in selected_indexes)) if selected_indexes else set()
+    changed = True
+    while changed and lineage_ids:
+        changed = False
+        for index, event in enumerate(history):
+            if index in selected_indexes or not lineage_ids.intersection(_event_lineage_ids(event)):
+                continue
+            selected_indexes.add(index)
+            lineage_ids.update(_event_lineage_ids(event))
+            changed = True
+    relevant = [history[index] for index in selected_indexes]
+    relevant.sort(
+        key=lambda event: (str(event.get("recorded_at", "")), str(event.get("event_id", ""))),
+        reverse=True,
+    )
+    bounded = relevant[:TASK_PLAN_HISTORY_MAX_REFERENCES]
+    safe_total = sum(bool(_history_reference(event)) for event in history)
+    return bounded, max(0, safe_total - len(bounded))
 
 
 def _load_optional_records(evidence_root: Path, relative_path: str) -> list[dict[str, Any]]:
@@ -201,7 +270,13 @@ def build_pm_mode_evidence(
         elif target_ids and event.get("requirement_id") not in {None, "", *target_ids}:
             continue
         filtered_history.append(event)
-    history_refs = [item for item in (_history_reference(event) for event in filtered_history) if item]
+    history_selection_policy = LEGACY_HISTORY_SELECTION_POLICY
+    history_omitted_count = max(0, len(filtered_history) - MAX_REFERENCES)
+    selected_history = filtered_history
+    if mode == "task_plan" and target_ids:
+        selected_history, history_omitted_count = _target_aware_history(history, target_ids)
+        history_selection_policy = TASK_PLAN_HISTORY_SELECTION_POLICY
+    history_refs = [item for item in (_history_reference(event) for event in selected_history) if item]
 
     implementation_refs = []
     for run in list_implementation_runs(project_name):
@@ -255,7 +330,14 @@ def build_pm_mode_evidence(
             if reference:
                 target.append(reference)
 
-    def canonical(kind: str, refs: list[dict[str, Any]], empty: str) -> PMFirstPartyEvidenceSource:
+    def canonical(
+        kind: str,
+        refs: list[dict[str, Any]],
+        empty: str,
+        *,
+        selection_policy: str = "bounded-first-50.v1",
+        omitted_count: int | None = None,
+    ) -> PMFirstPartyEvidenceSource:
         bounded = refs[:MAX_REFERENCES]
         return PMFirstPartyEvidenceSource(
             kind=kind,
@@ -265,6 +347,10 @@ def build_pm_mode_evidence(
             owner="AI Builder OS canonical product state",
             privacy_boundary="Safe canonical fields only",
             references=bounded,
+            selection_policy=selection_policy,
+            omitted_count=max(0, len(refs) - len(bounded)) if omitted_count is None else omitted_count,
+            reference_payload_size=_serialized_size(bounded),
+            measurement_provenance="Exact UTF-8 bytes of canonical JSON serialization of privacy-filtered references.",
             unavailable_reason="" if bounded else empty,
         )
 
@@ -289,7 +375,13 @@ def build_pm_mode_evidence(
             )
 
     sources = {
-        "product_history": canonical("product_history", history_refs, "No matching canonical history is available."),
+        "product_history": canonical(
+            "product_history",
+            history_refs,
+            "No matching canonical history is available.",
+            selection_policy=history_selection_policy,
+            omitted_count=history_omitted_count,
+        ),
         "implementation": canonical("implementation", implementation_refs, "Implementation evidence is unavailable."),
         "qa": canonical("qa", qa_refs, "QA evidence is unavailable."),
         "release": canonical("release", release_refs, "Release evidence is unavailable."),

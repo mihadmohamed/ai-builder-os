@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+runtime_root="__R122_RUNTIME_ROOT__"
+set -a
+. "$runtime_root/config/runtime.env"
+set +a
+exec "$runtime_root/venv/bin/python" "$runtime_root/current/tools/run_deployment_console.py" --host 127.0.0.1 --port 8765

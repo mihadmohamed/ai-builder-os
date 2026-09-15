@@ -179,6 +179,11 @@ class PMFirstPartyEvidenceSource(PMContractModel):
     owner: str = ""
     privacy_boundary: str = ""
     references: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
+    selection_policy: str = ""
+    omitted_count: int = Field(default=0, ge=0)
+    reference_payload_size: int = Field(default=0, ge=0)
+    reference_payload_unit: Literal["bytes"] = "bytes"
+    measurement_provenance: str = ""
     unavailable_reason: str = ""
 
 

@@ -10704,3 +10704,569 @@ Validation:
 - Unit tests cover confirmed recovery, declined/cancelled recovery, active-run selection, expired and terminal rejection, concurrent recovery, lineage mismatch, stale evidence rejection, and history audit shape.
 - Tests prove runtime/history output contains neither the old nor new lease token and that idempotency/replay cannot revive a revoked credential.
 - Focused controller, bridge schema, worker continuity, and regression tests pass without API calls or external side effects.
+
+## Task 403: Qualify the operational workflow and baseline
+
+Type: Validation Task
+Status: DONE
+Requirement: R116
+
+Goal:
+Select the first experiment workflow and establish a trustworthy production baseline from attributable operational evidence.
+
+Requirements:
+- Assess evidence sufficiency for PM/task_plan and PM/requirement_draft independently.
+- Select the workflow with the strongest adequate evidence and record the immutable baseline run window, capability marker, quality profile, and missing metrics.
+- Measure workflow success, quality, guardrails, latency, retries, model calls, context contributions, token usage, and cost only where their evidence is trustworthy.
+
+Constraints:
+- Use operational Codex-native records only; deterministic fixtures may validate mechanics but cannot satisfy the experiment evidence requirement.
+- Preserve evidence class, provenance, unit, namespace, capability version, and unavailable states; never infer missing values as zero.
+- Select PM/requirement_draft only if it has stronger trustworthy evidence than PM/task_plan.
+
+Validation:
+- The selected baseline is reproducible and references real run IDs.
+- Every metric carries evidence class and unavailable metrics remain unavailable.
+- Insufficient evidence produces a typed halt rather than synthetic substitution.
+
+## Task 404: Diagnose the highest-value measurable opportunity
+
+Type: Validation Task
+Status: DONE
+Requirement: R116
+
+Goal:
+Obtain the structured OS Learning Agent diagnosis that selects the primary falsifiable hypothesis from the highest-value measurable signal or audit seed.
+
+Requirements:
+- Choose the highest-priority qualified production signal or audit seed for the selected workflow.
+- Execute and resolve one immutable diagnosis work request with signal/seed, capability, namespace, and run-window lineage.
+- Retrieve related prior system learnings and produce ranked hypotheses, supporting/counter evidence, minimum evidence, falsification, guardrails, risk, and recommended next role.
+
+Constraints:
+- The OS Learning Agent remains read-only and cannot edit code, approve the candidate, or declare success.
+- Retrieve only bounded signal, baseline, run-window, context, tool, model, eval, related-change, code, and prior-learning evidence.
+- Distinguish observations from inferences and allow insufficient_evidence or audit_hypothesis_rejected.
+
+Validation:
+- The diagnosis is schema-valid, inspectable, and linked to the selected evidence.
+- The primary hypothesis originates from diagnosis rather than the earlier audit text.
+- Duplicate diagnosis is prevented and prior-learning retrieval is recorded.
+
+## Task 405: Govern the exact candidate experiment
+
+Type: Validation Task
+Status: DONE
+Requirement: R116
+
+Goal:
+Turn the diagnosis into one smallest-useful, exactly reviewable baseline-versus-candidate experiment.
+
+Requirements:
+- Specify the exact intervention, affected role/mode and capability version, baseline A, candidate B, expected effect, success threshold, quality/safety guardrails, minimum operational sample, and falsification condition.
+- Obtain required PM and Architect review and Product Director approval for the exact candidate where policy requires it.
+- Record the authorization identity and preserve the diagnosis lineage into implementation.
+
+Constraints:
+- Do not treat the approved R116 activation or auto-applied task plan as approval of an intervention that was not yet specified.
+- Low and medium risk candidates require the normal exact governed review appropriate to their classification; structural risk requires explicit human and architectural approval.
+- No implementation begins while the candidate decision is pending, rejected, stale, or insufficiently evidenced.
+
+Validation:
+- The candidate has one explicit risk classification and required approvals.
+- The experiment contract cannot adopt on efficiency alone.
+- Rejected, stale, or unapproved candidates cannot reach implementation.
+
+## Task 406: Implement the governed optimisation candidate
+
+Type: Feature Task
+Status: DONE
+Requirement: R116
+
+Goal:
+Implement the approved candidate through normal Engineer governance and increment the affected capability marker when behavior changes.
+
+Requirements:
+- Acquire fresh implementation authority linked to the approved candidate and diagnosis.
+- Add privacy-safe observation hooks needed to distinguish baseline and candidate without retaining raw prompts or broad tool output.
+- Preserve rollback or rejection ability and all quality, safety, role, and approval boundaries.
+
+Constraints:
+- Implement only the exact approved intervention and smallest affected surface.
+- Canonical product artifacts remain source of truth; derived context or measurements cannot become independent product truth.
+- No API billing, deployment, publication, autonomous promotion, or unrelated optimisation.
+
+Validation:
+- Focused tests prove the exact intervention and capability-version change.
+- Regression tests cover canonical authority, privacy, quality/guardrail protection, and fail-closed behavior.
+- No unrelated behavior or unavailable metric is represented as measured.
+
+## Task 407: Collect the operational candidate window
+
+Type: Validation Task
+Status: DONE
+Requirement: R116
+
+Goal:
+Collect the minimum post-change operational candidate window under the same quality-controlled workflow contract as the baseline.
+
+Requirements:
+- Record attributable candidate runs and context/tool contributions with the new capability marker.
+- Evaluate success, quality, guardrails, latency, retries, model calls, and trustworthy token/cost fields consistently with baseline.
+- Retain failures and missing metrics rather than filtering them out.
+
+Constraints:
+- Candidate observations must be operational Codex-native executions, not synthetic-only trials.
+- Do not mix capability versions, namespaces, role/modes, or stale/cross-project records.
+- Do not stop after a single favorable observation when minimum evidence is unmet.
+
+Validation:
+- Candidate run IDs and evidence provenance are inspectable.
+- The minimum evidence rule is satisfied or the result is typed inconclusive.
+- Baseline and candidate measurements use compatible semantics.
+
+## Task 408: Evaluate and decide the experiment
+
+Type: Validation Task
+Status: DONE
+Requirement: R116
+
+Goal:
+Compare baseline A with candidate B and make a governed adopt, reject, or inconclusive decision.
+
+Requirements:
+- Run deterministic window comparison across workflow success, quality, guardrails, latency, retries, model calls, context contributions, tokens, and cost where available.
+- Evaluate the diagnosis thresholds and falsification condition and surface supporting and conflicting evidence.
+- Route the evidence-backed decision through the required governed role and retain rollback status.
+
+Constraints:
+- Efficiency improvement alone cannot authorize adoption.
+- Quality or guardrail regression makes a lower-cost candidate a regression.
+- Do not overstate confidence beyond sample size and evidence class.
+
+Validation:
+- The comparison is reproducible from immutable run windows.
+- The decision explicitly accounts for quality, safety, and success before efficiency.
+- Adopted, rejected, and inconclusive outcomes are all persistable.
+
+## Task 409: Retain the learning and continue monitoring
+
+Type: Feature Task
+Status: DONE
+Requirement: R116
+
+Goal:
+Persist the complete signal-to-learning lineage and establish continued monitoring for the experiment outcome.
+
+Requirements:
+- Store signal or seed, diagnosis, experiment, immutable evidence windows, decision, conclusion, confidence, applicability, exclusions, related requirements, and supersession links.
+- If adopted, establish a post-adoption baseline at the new capability marker; if rejected or inconclusive, preserve the learning and active baseline appropriately.
+- Verify future detectors and diagnoses can retrieve this learning and monitor subsequent behavior.
+
+Constraints:
+- Persist privacy-safe structured evidence and references, not raw prompts, raw tool output, hidden reasoning, or lease secrets.
+- Retain failed and inconclusive experiments as well as successes.
+- An adopted candidate does not become exempt from later regression detection.
+
+Validation:
+- The lineage is inspectable as signal-to-diagnosis-to-experiment-to-evidence-to-decision-to-learning.
+- A related-learning search returns the retained result.
+- A follow-on observation can be evaluated against the correct active capability baseline without governance bypass.
+
+## Task 410: Approve the atomic initial-launch and recovery design
+
+Type: Validation Task
+Status: DONE
+Requirement: R121
+
+Goal:
+Select the smallest safe transaction and rollback boundary for establishing exactly one initial managed attempt before substantive implementation begins.
+
+Requirements:
+- Complete the required Architect review of work-request binding, attempt identity, spawn ownership, crash-before-spawn recovery, process identity, terminal-evidence precedence, and legacy-record migration.
+- Define compare-and-set transitions and lock ordering from claimed request through initial attempt, running, waiting, resumed, and terminal states.
+- Map each failure point to retryable waiting, safe reconciliation, or terminal failure without creating new authority.
+
+Constraints:
+- Do not edit application code during the review.
+- Preserve CodexWorkRequest as queue authority, ImplementationRun as continuity authority, and the deterministic controller as claim and terminal-evidence authority.
+- Do not broaden scope into generic executor routing, API fallback, or conversation restoration.
+
+Validation:
+- Architect findings identify the exact atomic boundary, invariants, rollback behavior, and implementation files.
+- The design proves that duplicate registration, duplicate wake-up, crash-before-spawn, and late terminal activity cannot create two workers or orphan a run.
+- Implementation remains blocked until this validation task is complete.
+
+## Task 411: Make managed handoff establish one initial attempt
+
+Type: Feature Task
+Status: DONE
+Requirement: R121
+
+Goal:
+Make registration or reuse of a claimed controller implementation request establish and launch or safely schedule exactly one authoritative initial managed attempt.
+
+Requirements:
+- Atomically bind the request, continuity run, initial attempt identity, authorization lineage, source hashes, and repository scope under project locking.
+- Launch the managed wrapper exactly once or persist a typed recoverable state that the supervisor owns.
+- Make idempotent repeated handoffs return the same logical run and never reset or duplicate an active attempt.
+
+Constraints:
+- The coordinating chat must not perform substantive implementation or retain a competing implementation lease after handoff.
+- Persist no raw lease token, credential, prompt, account identity, protocol frame, or full stderr.
+- A spawn failure or crash boundary must fail closed without leaving an unowned QUEUED record.
+
+Validation:
+- Focused concurrency tests cover first registration, repeated registration, concurrent registration, spawn success, spawn failure, and crash-before/after binding.
+- Every successful handoff has an attempt identity plus a verified owner or a typed safe waiting state.
+- The reproduced R116 no-attempt/no-PID stale-run path is prevented.
+
+## Task 412: Enforce exclusive authority and exact terminal reconciliation
+
+Type: Feature Task
+Status: DONE
+Requirement: R121
+
+Goal:
+Prevent direct claims and late actors from competing with a managed handoff, and reconcile queue, continuity, controller evidence, and tasks exactly once.
+
+Requirements:
+- Reject or safely route direct implementation claims when an authoritative managed handoff owns the request.
+- Make terminal controller evidence win over late worker, supervisor, retry, or duplicate resolution activity.
+- Reconcile implementation evidence, completed task numbers, continuity terminal state, and queue resolution in a deterministic order.
+
+Constraints:
+- Do not weaken existing approval, claim, task-source-hash, or retry-authorization checks.
+- Do not rewrite completed R119/R120 history or treat failed legacy records as new authority.
+- Unknown, stale, or inconsistent ownership must fail closed.
+
+Validation:
+- Tests cover competing direct claim, expired claim, duplicate terminal report, late worker completion, stale source state, and queue/run disagreement.
+- Exactly one terminal outcome and one task reconciliation are persisted.
+- No raw authorization secret is retained after waiting or terminal transition.
+
+## Task 413: Harden supervisor recovery and legacy-state handling
+
+Type: Feature Task
+Status: DONE
+Requirement: R121
+
+Goal:
+Ensure the installed supervisor can safely recover an interrupted initial attempt after availability returns without double-running or reviving invalid history.
+
+Requirements:
+- Revalidate request, requirement, tasks, authorization, hashes, repository, process identity, and prior terminal evidence before every fresh attempt.
+- Handle missing spawn, supervisor restart, PID reuse, stale heartbeat, sleep/wake, and eligible waiting with compare-and-set attempt ownership.
+- Migrate or preserve existing failed and queued continuity records as inspectable non-authoritative history.
+
+Constraints:
+- Only authoritative Codex usage exhaustion is retryable; ordinary and unknown failures remain terminal.
+- Do not consume reset credits or invoke the OpenAI API.
+- Continue enumerating registered projects with per-project failure isolation.
+
+Validation:
+- Tests cover pre-launch and mid-run usage exhaustion, unavailable App Server, ordinary failure, unknown failure, restart, duplicate wake-up, PID reuse, stale heartbeat, and legacy records.
+- A resumed attempt always acquires fresh bounded controller authority and starts from canonical repository state.
+- The installed service configuration and privacy-safe diagnostics remain operable.
+
+## Task 414: Prove initial launch through post-refill completion
+
+Type: Validation Task
+Status: DONE
+Requirement: R121
+
+Goal:
+Demonstrate the complete production controller lifecycle from claimed request and initial managed launch through deterministic usage-limit waiting, supervisor restart, fresh recovery, and exact-once harmless completion.
+
+Requirements:
+- Use a controlled production-runtime fixture without manufacturing real account exhaustion.
+- Verify the coordinating process cannot implement alongside the managed worker.
+- Capture privacy-safe evidence for initial attempt identity, waiting without reusable lease, supervisor restart, fresh attempt authority, terminal precedence, queue resolution, and task reconciliation.
+
+Constraints:
+- Do not use API mode, consume reset credits, deploy, publish, or modify unrelated project state.
+- Synthetic unit tests alone cannot satisfy this task.
+- Any material UI change discovered during verification must stop and reopen the rendered mockup gate.
+
+Validation:
+- The controlled runtime proof completes exactly once and cannot reproduce the R116 orphaned QUEUED run.
+- Focused controller, continuity, worker, supervisor, migration, privacy, and regression suites pass.
+- The installed supervisor is verified running with the updated code path, and R121 evidence maps every acceptance criterion.
+
+## Task 415: Approve the standalone deployment-console workflow and architecture
+
+Type: Validation Task
+Status: DONE
+Requirement: R122
+
+Goal:
+Validate the actual host boundary and approve the standalone deployment-console experience and candidate-release architecture before platform implementation.
+
+Requirements:
+- Inspect Docker/Compose, Caddy, Tailscale, PostgreSQL, Ollama/Qwen, storage, backup/restore, health, and reboot mechanisms read-only.
+- Define the standalone web application boundary at projects/os-control-panel/deployment-console/ with an independent production build and runtime and a narrow controller/API integration boundary.
+- Render desktop and mobile mockups covering onboarding/preflight, deploy progress, status, version/history, logs, failure, rollback, migration-risk approval, and recovery states.
+- Create a functionality-preservation map from every R122 operator capability to its standalone-web route or state.
+- Select the smallest resource-safe candidate/promotion/rollback mechanism and document security, persistence, concurrency, and failure boundaries.
+
+Constraints:
+- Read the delivered private Mac mini infrastructure as source of truth; do not mutate host services.
+- Cover the complete operator workflow, not only a dashboard overview.
+- Treat the rendered shell as the standalone deployment console, not as existing Streamlit navigation.
+- Do not add a Deploy tab, route, navigation item, or deployment UI code to the existing Streamlit OS panel.
+- Do not begin application-surface implementation until the rendered standalone-web mockup is explicitly approved.
+
+Validation:
+- Product Director explicitly approves the rendered standalone-web mockups and functionality-preservation map.
+- The review package states that Streamlit is unchanged and that the mockup shell belongs to the standalone web application.
+- Inspection evidence names the delivered R1 interfaces and any unavailable details without assumptions.
+- Architecture records the web/API boundary, last-known-good, route-switch, rollback, data, migration, locking, and 16 GB resource invariants.
+
+## Task 416: Implement deployment manifest, state, and history contracts
+
+Type: Feature Task
+Status: DONE
+Requirement: R122
+
+Goal:
+Create the canonical machine-readable project contract and durable deployment state/history foundation.
+
+Requirements:
+- Define and validate manifest identity, build, service, environment, health, persistence, database, migration, routing, restart, version, and shared-dependency fields.
+- Implement deployment identities and every required lifecycle/rollback state.
+- Persist current, previous, and last-known-good records plus append-only deployment history and privacy-safe log references.
+- Provide actionable contract errors with PASS, FAIL, and NOT_APPLICABLE results.
+
+Constraints:
+- Keep portable schema and state logic in AI Builder OS and machine-specific values outside Git.
+- Do not encode secrets or private absolute paths in public artifacts.
+- Preserve backward compatibility for projects with no deployment manifest.
+
+Validation:
+- Schema fixtures cover valid, invalid, minimal, persistent, PostgreSQL, local-LLM, and migration-risk manifests.
+- State transition tests reject invalid promotion, last-known-good updates before health, stale writes, and secret persistence.
+- Existing projects without manifests continue to load normally.
+
+## Task 417: Implement host and project deployment preflight
+
+Type: Feature Task
+Status: DONE
+Requirement: R122
+
+Goal:
+Stop unsafe deployments before build or live-service changes.
+
+Requirements:
+- Validate target availability, Docker/Compose, Caddy, disk, manifest, source, environment-variable presence, ports, PostgreSQL, Ollama/provider, persistence, backup expectations, and migration risk.
+- Return structured stage, live-impact, missing requirement, and next-action summaries.
+- Require exact approval before any high-risk migration or declared governance exception.
+
+Constraints:
+- Preflight is read-only and must not change a live application.
+- Treat unavailable mandatory dependencies as DEPLOYMENT_BLOCKED.
+- Never print or persist secret values.
+
+Validation:
+- Focused tests cover missing secrets, unavailable Docker/Caddy/database/LLM, disk pressure, route/port conflict, unsafe migration, and valid readiness.
+- Every failed case exits before build or mutation and reports DEPLOYMENT_BLOCKED.
+- Logs redact configured secret values and private data.
+
+## Task 418: Implement production build and candidate health validation
+
+Type: Feature Task
+Status: DONE
+Requirement: R122
+
+Goal:
+Build repeatable production images and start isolated candidates without replacing last-known-good.
+
+Requirements:
+- Implement canonical build packaging and version capture from commit or immutable build ID.
+- Create a resource-aware candidate release using the approved Task 415 mechanism.
+- Capture bounded build and candidate logs and deterministic failure summaries.
+- Validate container/process, HTTP health timeout, and declared database/local-LLM dependencies.
+
+Constraints:
+- Development servers are forbidden as production runtime.
+- Use immutable version/build/image identity.
+- A build failure must leave the current live release unchanged.
+
+Validation:
+- Tests prove successful build/candidate health plus controlled build and health failures.
+- Failed builds and unhealthy candidates cannot change the active route or last-known-good state.
+- Candidate cleanup is idempotent and preserves declared persistent data.
+
+## Task 419: Implement safe route promotion and rollback
+
+Type: Feature Task
+Status: DONE
+Requirement: R122
+
+Goal:
+Promote only healthy candidates through shared Caddy and automatically restore the previous healthy release after immediate failure.
+
+Requirements:
+- Allocate stable private routes and conflict-free internal ports through the deployment layer.
+- Implement validated Caddy fragment generation, safe reload, route switch, and post-promotion health window.
+- Update last-known-good only after success and retain the prior release for rollback.
+- Implement failed-candidate cleanup, automatic post-promotion rollback, previous-release recheck, and ROLLBACK_SUCCEEDED/FAILED evidence.
+
+Constraints:
+- Validate Caddy configuration before reload and preserve existing routes on failure.
+- Never roll back persistent data automatically.
+- Promotion and rollback must be serialized per project.
+
+Validation:
+- Tests cover invalid Caddy config, route collision, concurrent deploy, successful promotion, failed post-switch health, successful rollback, and rollback failure.
+- Existing routes remain healthy after every failed candidate/configuration case.
+- Application rollback never triggers database backup restoration.
+
+## Task 420: Prove deployment and rollback with a disposable application
+
+Type: Validation Task
+Status: DONE
+Requirement: R122
+
+Goal:
+Prove the full deployment and recovery lifecycle on a disposable application before onboarding Career Coach.
+
+Requirements:
+- Provide a minimal production application with health and persistent-state fixtures that satisfies the manifest contract.
+- Exercise preflight failure, build failure, candidate health failure, successful deploy/update, post-promotion rollback, data survival, restart/reboot recovery simulation, and no-development-tool dependency.
+- Record current, previous, last-known-good, history, logs, and actionable failure summaries.
+
+Constraints:
+- Use only disposable fixtures and synthetic non-sensitive data.
+- Do not mutate the Career Coach repository or live Mac mini services.
+- Tests must exercise the canonical workflow rather than bespoke Docker commands.
+
+Validation:
+- Mandatory Tests A–H pass in an isolated validation environment or machine-dependent cases are explicitly deferred to an exact operator runbook checkpoint.
+- The live Mac mini and Career Coach remain untouched.
+- Failure evidence confirms the last healthy release and persistent data remain intact.
+
+## Task 421: Implement the standalone deployment console and canonical operator tooling
+
+Type: Feature Task
+Status: DONE
+Requirement: R122
+
+Goal:
+Provide deployment status, versions, history, logs, recovery, and onboarding through a standalone production web application and canonical operator tooling.
+
+Requirements:
+- Implement deploy, status, version, history, log, and exceptional manual-rollback operations.
+- Build the deployment console at projects/os-control-panel/deployment-console/ as an independently built and run browser application that implements the approved desktop/mobile mockups.
+- Connect the web application through narrow controller/API contracts while keeping deployment authority, approval checks, state transitions, redaction, and host mutations outside the client.
+- Present stage, health, live impact, rollback availability/result, and next operator action consistently.
+- Keep the existing Streamlit application and its navigation behavior unchanged.
+
+Constraints:
+- Conform to the approved Task 415 standalone-web route/state map.
+- Keep one canonical deployment entry point and avoid project-specific command reconstruction.
+- Do not expose secrets or raw unbounded logs.
+- Do not add a Deploy tab, route, navigation item, or deployment UI code to the existing Streamlit OS panel.
+- Any future Streamlit link or integration is out of scope unless separately approved.
+
+Validation:
+- Page/state fidelity checks match the approved mockup at desktop and mobile sizes.
+- The standalone web application has an independent production build and runtime and does not import or require Streamlit.
+- CLI/controller/API tests prove one project-independent entry point, actionable output, authorization enforcement, and secret redaction.
+- Regression checks show the existing Streamlit routes, navigation, and behavior are unchanged.
+- The functionality-preservation map remains satisfied in the standalone application.
+
+## Task 422: Inspect Career Coach deployment readiness
+
+Type: Validation Task
+Status: DONE
+Requirement: R122
+
+Goal:
+Determine Career Coach production-readiness gaps and the exact separately governed adaptation/deployment handoff.
+
+Requirements:
+- Inspect framework, runtime, persistence, environment variables, health, database/LLM dependencies, and current deployment assumptions.
+- Map gaps to the R122 manifest and shared-infrastructure contract.
+- Define synthetic/private validation data, parallel-versus-replacement boundary, repository ownership, claims, and external approvals required.
+
+Constraints:
+- Inspection is read-only and must not alter Career Coach code, data, deployment, or environment.
+- Use canonical project identity and privacy boundaries.
+- Do not assume the existing hosted deployment should be replaced.
+
+Validation:
+- A reviewable readiness report marks every contract item PASS, FAIL, or NOT_APPLICABLE.
+- No Career Coach file or external environment changes occur.
+- The report identifies the exact eligible project work and approval sequence.
+
+## Task 423: Adapt Career Coach to the deployment contract
+
+Type: Feature Task
+Status: TODO
+Requirement: R122
+
+Goal:
+Make Career Coach compliant with the reusable deployment contract without bespoke infrastructure.
+
+Requirements:
+- Add or adapt production build, manifest, environment documentation, health, persistence, shared dependency, restart, and version metadata as identified in Task 422.
+- Use shared PostgreSQL/Ollama/provider facilities where declared and preserve existing data behavior.
+- Verify the project through the standard contract and build workflow.
+
+Constraints:
+- Proceed only under a separate eligible Career Coach governed claim and approved handoff.
+- Change deployment concerns only; preserve product behavior and privacy controls.
+- Do not use real data or alter the hosted production environment without exact approval.
+
+Validation:
+- Contract preflight passes with secrets absent from Git.
+- Production runtime does not depend on Codex, VS Code, Terminal, or development servers.
+- Focused Career Coach behavior and privacy regressions pass.
+
+## Task 424: Validate Career Coach on the Mac mini host
+
+Type: Validation Task
+Status: TODO
+Requirement: R122
+
+Goal:
+Deploy and failure-test Career Coach through the standard workflow on the Mac mini.
+
+Requirements:
+- Run initial deploy, container restart, Mac reboot recovery, authorised iPhone Tailscale access, harmless visible update, controlled build failure, unhealthy candidate, rollback/blocked promotion, and persistence checks.
+- Capture stable route, current/previous/LKG versions, health, history, logs, rollback, and reboot evidence.
+- Keep existing hosted production unaffected unless an exact later decision says otherwise.
+
+Constraints:
+- Require exact external-action approval before live deployment or host mutation.
+- Use a private Tailscale route and synthetic or separately approved non-sensitive data.
+- Do not replace the existing hosted deployment unless separately approved.
+
+Validation:
+- CC1–CC9 and the final acceptance demonstration pass or unresolved external/operator checks are explicitly recorded as blocking evidence.
+- A failed build or unhealthy version cannot displace the previous healthy Career Coach release.
+- Closing Codex, VS Code, and Terminal does not stop the deployed application.
+
+## Task 425: Complete operator handoff and R122 acceptance
+
+Type: Validation Task
+Status: TODO
+Requirement: R122
+
+Goal:
+Hand off a maintainable, zero-recurring-cost deployment platform with complete evidence.
+
+Requirements:
+- Complete deployment-contract, lifecycle, rollback, state, onboarding, Career Coach, troubleshooting, and operations documentation.
+- Provide deploy/status/version/history/log/manual rollback and failure-recovery decision paths.
+- Run focused and broad regression, security/privacy checks, documentation checks, and map every R122 acceptance criterion to evidence.
+
+Constraints:
+- Document actual commands and delivered behavior only.
+- Do not mark R122 DONE while mandatory operator or external validation remains unresolved.
+- Keep secrets, private addresses, and sensitive logs out of public documentation.
+
+Validation:
+- Documentation contains the required eight operator documents and reflects actual implementation.
+- All portable platform and disposable validation suites pass.
+- R122 remains IN_PROGRESS or BLOCKED until live Career Coach, reboot, Tailscale, persistence, and no-dev-tool evidence is complete.

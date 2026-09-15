@@ -1,0 +1,12 @@
+services:
+  caddy:
+    volumes:
+      - ${R122_RUNTIME_ROOT:?Set R122_RUNTIME_ROOT}/config/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${R122_RUNTIME_ROOT:?Set R122_RUNTIME_ROOT}/caddy/apps:/etc/caddy/apps:ro
+    networks:
+      - default
+      - app-host
+
+networks:
+  app-host:
+    external: true

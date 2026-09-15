@@ -59,6 +59,16 @@ def _launchctl(*args: str) -> int:
     return subprocess.run(["launchctl", *args], check=False).returncode
 
 
+def _service_is_loaded(service: str) -> bool:
+    """Confirm the exact launchd label without relying on bootstrap's generic EIO."""
+    return subprocess.run(
+        ["launchctl", "print", service],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Manage the per-user AI Builder OS execution supervisor.")
     parser.add_argument("action", choices=("render", "install", "uninstall", "status"))
@@ -79,7 +89,10 @@ def main() -> int:
         return _launchctl("bootout", service)
     destination = write_plist(args.destination.expanduser())
     _launchctl("bootout", service)
-    return _launchctl("bootstrap", domain, str(destination))
+    bootstrap_result = _launchctl("bootstrap", domain, str(destination))
+    if bootstrap_result == 0 or _service_is_loaded(service):
+        return 0
+    return bootstrap_result
 
 
 if __name__ == "__main__":

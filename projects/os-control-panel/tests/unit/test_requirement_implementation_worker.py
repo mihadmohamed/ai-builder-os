@@ -99,6 +99,7 @@ class RequirementImplementationWorkerTests(unittest.TestCase):
             with (
                 patch.object(sys, "argv", ["worker", "--run-id", "run-1", "--project-name", "demo", "--requirement-id", "R1", "--attempt-id", "attempt-1"]),
                 patch.object(worker, "list_implementation_runs", return_value=[run]),
+                patch.object(worker, "bind_implementation_worker", return_value=run) as bind_worker,
                 patch.object(worker, "CodexAppServerClient", return_value=client),
                 patch.object(worker, "update_implementation_run", return_value=run),
                 patch.object(worker, "build_requirement_implementation_prompt", return_value="prompt"),
@@ -111,9 +112,47 @@ class RequirementImplementationWorkerTests(unittest.TestCase):
                 exit_code = worker.main()
 
         self.assertEqual(exit_code, RETRY_EXIT_CODE)
+        bind_worker.assert_called_once_with("run-1", "attempt-1", os.getpid())
         self.assertIn("became temporarily unavailable", mark_waiting.call_args.kwargs["reason"])
         self.assertEqual(mark_waiting.call_args.kwargs["exit_code"], 1)
         controller.suspend_implementation_claim.assert_called_once()
+
+    def test_child_binds_before_availability_is_checked(self) -> None:
+        run = SimpleNamespace(
+            run_id="run-1", project_name="demo", requirement_id="R1",
+            attempt_id="attempt-1", status="QUEUED",
+        )
+        order: list[str] = []
+
+        def bind(*args):
+            order.append("bind")
+            return run
+
+        class Client:
+            def availability(self):
+                order.append("availability")
+                raise FileNotFoundError("stop after ordering assertion")
+
+        controller = SimpleNamespace(
+            reconcile_managed_implementation_terminals=unittest.mock.Mock(return_value=1)
+        )
+        with (
+            patch.object(sys, "argv", ["worker", "--run-id", "run-1", "--project-name", "demo", "--requirement-id", "R1", "--attempt-id", "attempt-1"]),
+            patch.object(worker, "list_implementation_runs", return_value=[run]),
+            patch.object(worker, "bind_implementation_worker", side_effect=bind),
+            patch.object(worker, "CodexAppServerClient", return_value=Client()),
+            patch.object(worker, "update_implementation_run", return_value=run) as update_run,
+            patch.object(
+                worker,
+                "WorkflowController",
+                return_value=controller,
+            ),
+        ):
+            self.assertEqual(worker.main(), 1)
+
+        self.assertEqual(order, ["bind", "availability"])
+        self.assertEqual(update_run.call_args.kwargs["status"], "FAILED")
+        controller.reconcile_managed_implementation_terminals.assert_called_once_with("demo")
 
     def test_managed_worker_uses_jsonl_and_explicit_workspace_write_sandbox(self) -> None:
         source = (TOOLS_ROOT / "run_requirement_implementation.py").read_text(encoding="utf-8")

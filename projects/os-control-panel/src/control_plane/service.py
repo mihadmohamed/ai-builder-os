@@ -2725,8 +2725,15 @@ class WorkflowController:
         executor: str,
         idempotency_key: str = "",
         lease_minutes: int = 120,
+        continuity_run_id: str = "",
+        attempt_id: str = "",
     ) -> WorkPacket:
-        from workspace import implementation_entry_allowed, load_requirement_document, load_task_document
+        from workspace import (
+            _load_implementation_runs,
+            implementation_entry_allowed,
+            load_requirement_document,
+            load_task_document,
+        )
 
         if lease_minutes < 5 or lease_minutes > 480:
             raise ValueError("lease_minutes must be between 5 and 480")
@@ -2744,6 +2751,46 @@ class WorkflowController:
         now = datetime.now(timezone.utc)
         with project_lock(project_name):
             runs = load_json(store_path, [])
+            continuity_runs = _load_implementation_runs(project_name)
+            managed_requests = load_json(
+                control_data_dir(project_name) / "codex_work_requests.json", []
+            )
+            managed_request = next(
+                (
+                    item for item in managed_requests
+                    if item.get("request_kind") == "implementation"
+                    and item.get("requirement_id") == requirement_id
+                    and item.get("status") == "CLAIMED_BY_CODEX"
+                    and item.get("implementation_run_id")
+                ),
+                None,
+            )
+            managed_owner = (
+                next(
+                    (item for item in continuity_runs
+                     if item.get("run_id") == managed_request.get("implementation_run_id")),
+                    None,
+                )
+                if managed_request is not None
+                else None
+            )
+            if managed_request is not None:
+                exact_managed_worker = (
+                    managed_owner is not None
+                    and executor == "managed_codex_exec"
+                    and continuity_run_id
+                    and attempt_id
+                    and managed_owner.get("run_id") == continuity_run_id
+                    and managed_owner.get("attempt_id") == attempt_id
+                    and str(managed_owner.get("status", "")).upper() == "QUEUED"
+                    and str(managed_owner.get("launch_state", "")) == "OWNED"
+                    and managed_request.get("implementation_run_id") == continuity_run_id
+                    and managed_request.get("requirement_id") == requirement_id
+                )
+                if not exact_managed_worker:
+                    raise RuntimeError(
+                        f"{requirement_id} is owned by an active managed continuity run"
+                    )
             if idempotency_key:
                 previous = next((item for item in runs if item.get("idempotency_key") == idempotency_key), None)
                 if previous:
@@ -2865,46 +2912,233 @@ class WorkflowController:
             },
         ).model_dump(mode="json")
 
-    def recover_implementation_lease(self, project_name: str, run_id: str, *, expected_seal: str, actor: str) -> WorkPacket:
-        """Atomically invalidate a lost credential and mint a new, scoped one."""
-        descriptor = self.describe_implementation_lease_recovery(project_name, run_id)
-        if not expected_seal or not secrets.compare_digest(expected_seal, descriptor["sealed_payload_sha256"]):
-            raise ValueError("Lease recovery confirmation is stale or does not match the active lease")
-        from workspace import load_requirement_document, load_task_document
-        store_path = control_data_dir(project_name) / "interactive_runs.json"
-        now = datetime.now(timezone.utc)
+    def prepare_implementation_lease_recovery_chat_fallback(
+        self,
+        project_name: str,
+        run_id: str,
+    ) -> dict[str, Any]:
+        """Persist and render one exact, privacy-safe recovery action for chat review."""
+        approval_store = control_data_dir(project_name) / "implementation_recovery_approvals.json"
         with project_lock(project_name):
-            runs = load_json(store_path, [])
-            old = next((item for item in runs if item.get("run_id") == run_id), None)
-            if old is None or old.get("status") != "CLAIMED" or datetime.fromisoformat(old["expires_at"]) <= now:
-                raise ValueError("Lease recovery target is no longer an active lease")
-            requirement_id = str(old.get("requirement_id", ""))
-            document = load_requirement_document(project_name)
-            requirement = next((item for item in document.all_requirements if item.id == requirement_id), None)
-            if requirement is None:
-                raise ValueError("Lease recovery requirement lineage is unavailable")
-            old["status"] = "REVOKED"
-            old["revoked_at"] = now.isoformat()
-            old["revocation_reason"] = "EXPLICIT_INTERRUPTED_LEASE_RECOVERY"
-            _discard_lease_verifier(old)
-            token, salt = secrets.token_urlsafe(32), secrets.token_hex(16)
-            fresh = {
-                "run_id": str(uuid4()), "project_name": project_name, "requirement_id": requirement_id,
-                "executor": old.get("executor", "codex"), "status": "CLAIMED",
-                "claimed_at": now.isoformat(), "expires_at": (now + timedelta(minutes=120)).isoformat(),
-                "evidence": [], "lease_verifier_version": _LEASE_VERIFIER_VERSION,
-                "lease_verifier_salt": salt, "lease_verifier": _lease_verifier(token, salt),
-                "recovered_from_run_id": run_id,
-            }
-            runs.append(fresh)
-            atomic_write_json(store_path, runs)
+            descriptor = self.describe_implementation_lease_recovery(project_name, run_id)
+            approvals = load_json(approval_store, [])
+            seal = str(descriptor["sealed_payload_sha256"])
+            for item in approvals:
+                if (
+                    item.get("run_id") == run_id
+                    and item.get("status") == "PENDING_APPROVAL"
+                    and item.get("sealed_payload_sha256") != seal
+                ):
+                    item["status"] = "SUPERSEDED"
+                    item["superseded_at"] = utc_now()
+            approval = next(
+                (
+                    item for item in approvals
+                    if item.get("run_id") == run_id
+                    and item.get("sealed_payload_sha256") == seal
+                    and item.get("status") == "PENDING_APPROVAL"
+                ),
+                None,
+            )
+            if approval is None:
+                approval = {
+                    "approval_id": str(uuid4()),
+                    "project_name": project_name,
+                    "run_id": run_id,
+                    "requirement_id": str(descriptor.get("sealed_payload", {}).get("requirement_id", "")),
+                    "sealed_payload_sha256": seal,
+                    "source_state": dict(descriptor.get("source_state", {})),
+                    "status": "PENDING_APPROVAL",
+                    "rendered_at": utc_now(),
+                }
+                # The public descriptor intentionally omits its private sealed
+                # payload, so derive the requirement from the active run.
+                runs = load_json(
+                    control_data_dir(project_name) / "interactive_runs.json", []
+                )
+                active = next(item for item in runs if item.get("run_id") == run_id)
+                approval["requirement_id"] = str(active.get("requirement_id", ""))
+                approvals.append(approval)
+            atomic_write_json(approval_store, approvals)
+
+        markdown = "\n".join(
+            [
+                "# AI Builder OS implementation lease recovery",
+                "",
+                f"**Project:** {project_name}",
+                f"**Run ID:** `{run_id}`",
+                f"**Requirement:** {approval['requirement_id']}",
+                "**Action:** Revoke the inaccessible active lease and issue one fresh scope-bound lease.",
+                "",
+                "## Retained safety gates",
+                "",
+                "- The run must still be active and match this exact seal.",
+                "- Current requirement and task hashes must still match.",
+                "- The old credential is revoked before a new credential is issued.",
+                "- No bearer token is rendered, persisted, or written to history.",
+                "- This approval is single-use; stale, mismatched, duplicate, or unrendered decisions fail closed.",
+                "",
+                "## Exact approval identity",
+                "",
+                f"- Approval: `{approval['approval_id']}`",
+                f"- Run: `{run_id}`",
+                f"- Seal: `{seal}`",
+                "",
+                "To approve this exact displayed action, reply: "
+                f"**Approve lease recovery for run {run_id} with seal {seal}**",
+            ]
+        )
+        return {
+            "status": "PENDING_APPROVAL",
+            "approval_id": approval["approval_id"],
+            "project_name": project_name,
+            "run_id": run_id,
+            "requirement_id": approval["requirement_id"],
+            "sealed_payload_sha256": seal,
+            "markdown": markdown,
+        }
+
+    def _recover_implementation_lease_locked(
+        self,
+        project_name: str,
+        run_id: str,
+        *,
+        now: datetime,
+    ) -> tuple[dict[str, Any], str, Any]:
+        """Revoke and replace one lease while the caller holds the project lock."""
+        from workspace import load_requirement_document, load_task_document
+
+        store_path = control_data_dir(project_name) / "interactive_runs.json"
+        runs = load_json(store_path, [])
+        old = next((item for item in runs if item.get("run_id") == run_id), None)
+        if (
+            old is None
+            or old.get("status") != "CLAIMED"
+            or datetime.fromisoformat(old["expires_at"]) <= now
+        ):
+            raise ValueError("Lease recovery target is no longer an active lease")
+        requirement_id = str(old.get("requirement_id", ""))
+        document = load_requirement_document(project_name)
+        requirement = next(
+            (item for item in document.all_requirements if item.id == requirement_id),
+            None,
+        )
+        if requirement is None:
+            raise ValueError("Lease recovery requirement lineage is unavailable")
+        old["status"] = "REVOKED"
+        old["revoked_at"] = now.isoformat()
+        old["revocation_reason"] = "EXPLICIT_INTERRUPTED_LEASE_RECOVERY"
+        _discard_lease_verifier(old)
+        token, salt = secrets.token_urlsafe(32), secrets.token_hex(16)
+        fresh = {
+            "run_id": str(uuid4()), "project_name": project_name,
+            "requirement_id": requirement_id, "executor": old.get("executor", "codex"),
+            "status": "CLAIMED", "claimed_at": now.isoformat(),
+            "expires_at": (now + timedelta(minutes=120)).isoformat(), "evidence": [],
+            "lease_verifier_version": _LEASE_VERIFIER_VERSION,
+            "lease_verifier_salt": salt, "lease_verifier": _lease_verifier(token, salt),
+            "recovered_from_run_id": run_id,
+        }
+        runs.append(fresh)
+        atomic_write_json(store_path, runs)
+        return fresh, token, requirement
+
+    def _recovery_work_packet(
+        self,
+        project_name: str,
+        fresh: dict[str, Any],
+        token: str,
+        requirement: Any,
+    ) -> WorkPacket:
+        from workspace import load_task_document
+
+        requirement_id = str(fresh["requirement_id"])
         root = project_path(project_name)
         memory_path = root / "memory.md"
         if not memory_path.exists():
             memory_path = root / "product" / "memory.md"
         tasks = tuple(asdict(item) for item in load_task_document(project_name).tasks if requirement_id in item.requirements and item.status in {"TODO", "IN_PROGRESS"})
-        packet = WorkPacket(fresh["run_id"], token, project_name, requirement_id, str(fresh["executor"]), "CLAIMED", fresh["claimed_at"], fresh["expires_at"], asdict(requirement), tasks, {"requirements": str(root / "product" / "requirements.md"), "tasks": str(root / "product" / "tasks.md"), "memory": str(memory_path), "history": str(root / "product" / "history.jsonl")})
-        append_history(project_name, {"event_id": str(uuid4()), "event_type": "implementation_lease_recovered", "actor": actor.strip(), "revoked_run_id": run_id, "run_id": packet.run_id, "requirement_id": requirement_id, "recovery_seal": descriptor["sealed_payload_sha256"]})
+        return WorkPacket(fresh["run_id"], token, project_name, requirement_id, str(fresh["executor"]), "CLAIMED", fresh["claimed_at"], fresh["expires_at"], asdict(requirement), tasks, {"requirements": str(root / "product" / "requirements.md"), "tasks": str(root / "product" / "tasks.md"), "memory": str(memory_path), "history": str(root / "product" / "history.jsonl")})
+
+    def recover_implementation_lease(self, project_name: str, run_id: str, *, expected_seal: str, actor: str) -> WorkPacket:
+        """Atomically invalidate a lost credential and mint a new, scoped one."""
+        clean_actor = actor.strip()
+        if not clean_actor:
+            raise ValueError("Lease recovery requires an explicit human actor label")
+        descriptor = self.describe_implementation_lease_recovery(project_name, run_id)
+        if not expected_seal or not secrets.compare_digest(expected_seal, descriptor["sealed_payload_sha256"]):
+            raise ValueError("Lease recovery confirmation is stale or does not match the active lease")
+        now = datetime.now(timezone.utc)
+        with project_lock(project_name):
+            current = self.describe_implementation_lease_recovery(project_name, run_id)
+            if not secrets.compare_digest(expected_seal, current["sealed_payload_sha256"]):
+                raise ValueError("Lease recovery confirmation is stale or does not match the active lease")
+            fresh, token, requirement = self._recover_implementation_lease_locked(
+                project_name, run_id, now=now
+            )
+        packet = self._recovery_work_packet(project_name, fresh, token, requirement)
+        append_history(project_name, {"event_id": str(uuid4()), "event_type": "implementation_lease_recovered", "actor": clean_actor, "revoked_run_id": run_id, "run_id": packet.run_id, "requirement_id": packet.requirement_id, "recovery_seal": descriptor["sealed_payload_sha256"], "recovery_source": "native_confirmation", "idempotency_key": f"implementation-lease-recovery:{project_name}:{run_id}"})
+        return packet
+
+    def decide_implementation_lease_recovery_chat_fallback(
+        self,
+        project_name: str,
+        run_id: str,
+        *,
+        expected_seal: str,
+        decision: str,
+        actor: str,
+    ) -> WorkPacket | dict[str, Any]:
+        """Apply one exact rendered chat decision, or record its rejection."""
+        clean_actor = actor.strip()
+        clean_decision = decision.strip().lower()
+        if not clean_actor:
+            raise ValueError("Chat recovery decisions require an explicit human actor label")
+        if clean_decision not in {"approve", "reject"}:
+            raise ValueError("Chat recovery decision must be approve or reject")
+        if not expected_seal.strip():
+            raise ValueError("Chat recovery decision requires the exact rendered seal")
+        approval_store = control_data_dir(project_name) / "implementation_recovery_approvals.json"
+        now = datetime.now(timezone.utc)
+        fresh: dict[str, Any] | None = None
+        token = ""
+        requirement = None
+        with project_lock(project_name):
+            approvals = load_json(approval_store, [])
+            approval = next(
+                (
+                    item for item in approvals
+                    if item.get("run_id") == run_id
+                    and item.get("sealed_payload_sha256") == expected_seal
+                ),
+                None,
+            )
+            if approval is None:
+                raise ValueError("Exact lease recovery action was not rendered for chat approval")
+            if approval.get("status") != "PENDING_APPROVAL":
+                raise ValueError(f"Chat lease recovery approval is already {approval.get('status')}")
+            current = self.describe_implementation_lease_recovery(project_name, run_id)
+            if not secrets.compare_digest(expected_seal, current["sealed_payload_sha256"]):
+                raise ValueError("Chat recovery seal is stale or does not match the active lease")
+            approval["decision"] = clean_decision
+            approval["decided_at"] = now.isoformat()
+            approval["decided_by"] = clean_actor
+            if clean_decision == "reject":
+                approval["status"] = "REJECTED"
+                atomic_write_json(approval_store, approvals)
+            else:
+                fresh, token, requirement = self._recover_implementation_lease_locked(
+                    project_name, run_id, now=now
+                )
+                approval["status"] = "APPROVED"
+                approval["replacement_run_id"] = str(fresh["run_id"])
+                atomic_write_json(approval_store, approvals)
+        if clean_decision == "reject":
+            append_history(project_name, {"event_id": str(uuid4()), "event_type": "implementation_lease_recovery_rejected", "actor": clean_actor, "run_id": run_id, "requirement_id": str(approval.get("requirement_id", "")), "recovery_seal": expected_seal, "recovery_source": "sealed_chat_fallback", "idempotency_key": f"implementation-lease-recovery-rejected:{project_name}:{run_id}:{expected_seal}"})
+            return {"status": "REJECTED", "run_id": run_id, "sealed_payload_sha256": expected_seal}
+        assert fresh is not None and requirement is not None
+        packet = self._recovery_work_packet(project_name, fresh, token, requirement)
+        append_history(project_name, {"event_id": str(uuid4()), "event_type": "implementation_lease_recovered", "actor": clean_actor, "revoked_run_id": run_id, "run_id": packet.run_id, "requirement_id": packet.requirement_id, "recovery_seal": expected_seal, "recovery_source": "sealed_chat_fallback", "idempotency_key": f"implementation-lease-recovery:{project_name}:{run_id}"})
         return packet
 
     def register_managed_implementation_handoff(
@@ -2916,11 +3150,18 @@ class WorkflowController:
     ) -> dict[str, Any]:
         """Bind one claimed implementation request to one durable managed run."""
         from workspace import (
+            _load_implementation_runs,
+            launch_scheduled_implementation,
+            list_implementation_runs,
             load_requirement_document,
+            reconcile_implementation_runs,
             register_controller_implementation_run,
         )
 
         store_path = control_data_dir(project_name) / "codex_work_requests.json"
+        document = load_requirement_document(project_name)
+        self.reconcile_managed_implementation_terminals(project_name)
+        reconcile_implementation_runs(project_name)
         with project_lock(project_name):
             requests = load_json(store_path, [])
             request = next((item for item in requests if item.get("request_id") == request_id), None)
@@ -2928,58 +3169,89 @@ class WorkflowController:
                 raise ValueError(f"Unknown Codex work request: {request_id}")
             if request.get("request_kind") != "implementation":
                 raise ValueError("Only implementation requests may be handed to the managed executor")
-            if request.get("status") not in {"READY_FOR_CODEX", "CLAIMED_BY_CODEX"}:
+            if request.get("status") != "CLAIMED_BY_CODEX":
                 raise ValueError(f"Codex work request is already {request.get('status')}")
+            requirement_id = str(request.get("requirement_id", ""))
+            active_direct_lease = None
+            now = datetime.now(timezone.utc)
+            for item in load_json(
+                control_data_dir(project_name) / "interactive_runs.json", []
+            ):
+                if (
+                    item.get("project_name") != project_name
+                    or item.get("requirement_id") != requirement_id
+                    or item.get("status") != "CLAIMED"
+                ):
+                    continue
+                try:
+                    lease_is_active = datetime.fromisoformat(str(item.get("expires_at", ""))) > now
+                except ValueError:
+                    lease_is_active = True
+                if lease_is_active:
+                    active_direct_lease = item
+                    break
+            if active_direct_lease is not None:
+                raise RuntimeError(
+                    f"{requirement_id} already has an active direct implementation lease"
+                )
             existing_run_id = str(request.get("implementation_run_id", ""))
-        if existing_run_id:
-            from workspace import list_implementation_runs
-
+            prepared_attempt_id = str(request.get("managed_attempt_id", ""))
             existing = next(
-                (item for item in list_implementation_runs(project_name) if item.run_id == existing_run_id),
+                (item for item in _load_implementation_runs(project_name) if item.get("run_id") == existing_run_id),
                 None,
-            )
+            ) if existing_run_id else None
             if existing is not None:
-                return asdict(existing)
-            # Repair a crash between run creation and request binding. The
-            # queue remains authoritative and a replacement reuses its ID.
-            with project_lock(project_name):
-                requests = load_json(store_path, [])
-                current = next((item for item in requests if item.get("request_id") == request_id), None)
-                if current is not None and current.get("implementation_run_id") == existing_run_id:
-                    current["implementation_run_id"] = ""
-                    current["handoff_repaired_from"] = existing_run_id
-                    atomic_write_json(store_path, requests)
-
-        requirement_id = str(request.get("requirement_id", ""))
-        document = load_requirement_document(project_name)
-        record = next((item for item in document.all_requirements if item.id == requirement_id), None)
-        if record is None:
-            raise ValueError(f"Unknown requirement: {requirement_id}")
-        payload = request.get("payload", {}) if isinstance(request.get("payload"), dict) else {}
-        proposal_id = str(payload.get("authorization_proposal_id", ""))
-        proposal_revision = int(payload.get("authorization_proposal_revision", 0) or 0)
-        authorization_id = (
-            f"{proposal_id}:{proposal_revision}" if proposal_id and proposal_revision > 0 else request_id
-        )
-        run = register_controller_implementation_run(
-            project_name,
-            record,
-            queue_request_id=request_id,
-            authorization_id=authorization_id,
-        )
-        with project_lock(project_name):
-            requests = load_json(store_path, [])
-            current = next((item for item in requests if item.get("request_id") == request_id), None)
-            if current is None:
-                raise ValueError(f"Unknown Codex work request: {request_id}")
-            bound = str(current.get("implementation_run_id", ""))
-            if bound and bound != run.run_id:
-                raise RuntimeError("Work request was concurrently bound to another continuity run")
-            current["implementation_run_id"] = run.run_id
-            current["managed_executor"] = "managed_codex_exec"
-            current["handoff_actor"] = actor.strip() or "codex-chat"
+                if prepared_attempt_id and str(existing.get("attempt_id", "")) != prepared_attempt_id:
+                    raise RuntimeError("Managed handoff journal and continuity attempt disagree")
+                run_id = str(existing["run_id"])
+            else:
+                record = next((item for item in document.all_requirements if item.id == requirement_id), None)
+                if record is None:
+                    raise ValueError(f"Unknown requirement: {requirement_id}")
+                payload = request.get("payload", {}) if isinstance(request.get("payload"), dict) else {}
+                proposal_id = str(payload.get("authorization_proposal_id", ""))
+                proposal_revision = int(payload.get("authorization_proposal_revision", 0) or 0)
+                authorization_id = (
+                    f"{proposal_id}:{proposal_revision}" if proposal_id and proposal_revision > 0 else request_id
+                )
+                run_id = existing_run_id or str(uuid4())
+                prepared_attempt_id = prepared_attempt_id or str(uuid4())
+                request.update(
+                    {
+                        "implementation_run_id": run_id,
+                        "managed_attempt_id": prepared_attempt_id,
+                        "handoff_state": "PREPARED",
+                        "managed_executor": "managed_codex_exec",
+                        "handoff_actor": actor.strip() or "codex-chat",
+                        "handoff_authorization_id": authorization_id,
+                    }
+                )
+                # This is the write-ahead commit point. A crash after this
+                # write repairs the same run and attempt identities.
+                atomic_write_json(store_path, requests)
+                run = register_controller_implementation_run(
+                    project_name,
+                    record,
+                    queue_request_id=request_id,
+                    authorization_id=authorization_id,
+                    initial_attempt=True,
+                    run_id=run_id,
+                    attempt_id=prepared_attempt_id,
+                    _lock_held=True,
+                )
+                if run.run_id != run_id or run.attempt_id != prepared_attempt_id:
+                    raise RuntimeError("Managed handoff repair produced conflicting continuity identity")
+            request["handoff_state"] = "MANAGED"
+            request["managed_attempt_id"] = str(existing.get("attempt_id", "")) if existing is not None else prepared_attempt_id
             atomic_write_json(store_path, requests)
-        return asdict(run)
+        launched = launch_scheduled_implementation(run_id)
+        if launched.status == "FAILED":
+            self.reconcile_managed_implementation_terminals(project_name)
+            launched = next(
+                item for item in list_implementation_runs(project_name)
+                if item.run_id == run_id
+            )
+        return asdict(launched)
 
     def prepare_managed_implementation_attempt(
         self,
@@ -3014,12 +3286,6 @@ class WorkflowController:
             raise ValueError("Managed run has no authoritative implementation request")
         if request.get("status") != "CLAIMED_BY_CODEX":
             raise ValueError("Managed implementation request is not actively claimed")
-        try:
-            queue_claim_active = datetime.fromisoformat(str(request.get("claim_expires_at", ""))) > datetime.now(timezone.utc)
-        except ValueError:
-            queue_claim_active = False
-        if not queue_claim_active:
-            raise ValueError("Managed implementation request claim expired")
         if request.get("implementation_run_id") != continuity_run_id:
             raise ValueError("Managed request and continuity run linkage disagree")
         if request.get("requirement_id") != run.requirement_id:
@@ -3032,6 +3298,28 @@ class WorkflowController:
         )
         if run.authorization_id != expected_authorization:
             raise ValueError("Managed run authorization lineage is stale")
+        try:
+            queue_claim_active = (
+                datetime.fromisoformat(str(request.get("claim_expires_at", "")))
+                > datetime.now(timezone.utc)
+            )
+        except ValueError:
+            queue_claim_active = False
+        if not queue_claim_active:
+            # A legitimate quota wait can outlive the coordinating queue
+            # lease. Renew only after the exact managed request/run/attempt
+            # and sealed authorization lineage have been revalidated above.
+            request = self.claim_codex_work_request(
+                project_name,
+                str(request["request_id"]),
+                actor="managed_codex_exec",
+                lease_minutes=480,
+            ).to_dict()
+            if (
+                request.get("implementation_run_id") != continuity_run_id
+                or request.get("requirement_id") != run.requirement_id
+            ):
+                raise ValueError("Renewed managed request lineage disagrees")
         raw_run = asdict(run)
         if not _resume_state_is_safe(raw_run):
             raise ValueError("Canonical requirement or task state drifted after handoff")
@@ -3066,7 +3354,7 @@ class WorkflowController:
                 "summary": str(terminal.get("evidence", {}).get("summary", "")),
                 "controller_run_id": str(terminal.get("run_id", "")),
             }
-        decision = self.get_next_action(project_name)
+        decision = self.next_action(project_name)
         if decision.next_role not in {"Engineer", "QA"}:
             raise ValueError(f"Managed attempt gate is not satisfied: {decision.next_role}")
         return {
@@ -3078,6 +3366,255 @@ class WorkflowController:
             "task_numbers": requested_tasks,
             "authorization_id": expected_authorization,
         }
+
+    def reconcile_managed_implementation_terminals(self, project_name: str) -> int:
+        """Make committed controller evidence authoritative over managed runtime stores.
+
+        The stores are separate files, so this repair is deliberately idempotent:
+        any crash between writes is completed by the next supervisor cycle.
+        A queue request's first durable terminal resolution is immutable; later
+        continuity or controller failures cannot rewrite that outcome.
+        """
+        from workspace import _load_implementation_runs, _save_implementation_runs, next_event
+
+        preclaim_failure_events = {
+            "worker_spawn_failed",
+            "prelaunch_availability_failed",
+            "managed_attempt_gate_failed",
+            "fresh_authority_failed",
+            "resume_gate_failed",
+            "worker_reconciled_failed",
+            "legacy_blank_attempt_rejected",
+        }
+        continuity_changed = False
+        request_transition_count = 0
+        queue_events: list[dict[str, str]] = []
+        correction_events: list[dict[str, str]] = []
+        with project_lock(project_name):
+            continuity_runs = _load_implementation_runs(project_name)
+            controller_runs = load_json(
+                control_data_dir(project_name) / "interactive_runs.json", []
+            )
+            request_store = control_data_dir(project_name) / "codex_work_requests.json"
+            requests = load_json(request_store, [])
+            request_changed = False
+            now = utc_now()
+            first_terminal_by_request: dict[str, dict[str, Any]] = {}
+            for event in read_history(project_name, limit=1_000_000):
+                if event.get("event_type") != "codex_work_resolved":
+                    continue
+                request_id = str(event.get("request_id", ""))
+                if request_id:
+                    first_terminal_by_request.setdefault(request_id, event)
+
+            terminal_request_statuses = {
+                "COMPLETED", "BLOCKED", "FAILED", "CANCELLED", "DISMISSED"
+            }
+            for request in requests:
+                request_id = str(request.get("request_id", ""))
+                first_terminal = first_terminal_by_request.get(request_id)
+                if (
+                    first_terminal is None
+                    or request.get("status") not in terminal_request_statuses
+                ):
+                    continue
+                expected_status = str(first_terminal.get("status", ""))
+                expected_run_id = str(first_terminal.get("implementation_run_id", ""))
+                expected_summary = str(first_terminal.get("summary", ""))
+                if (
+                    request.get("status") == expected_status
+                    and str(request.get("implementation_run_id", "")) == expected_run_id
+                    and str(request.get("summary", "")) == expected_summary
+                ):
+                    continue
+                previous_status = str(request.get("status", ""))
+                previous_run_id = str(request.get("implementation_run_id", ""))
+                request.update(
+                    {
+                        "status": expected_status,
+                        "resolved_at": str(first_terminal.get("recorded_at", "")) or now,
+                        "summary": expected_summary,
+                        "implementation_run_id": expected_run_id,
+                        "result_proposal_id": str(first_terminal.get("result_proposal_id", "")),
+                        "result_proposal_revision": int(
+                            first_terminal.get("result_proposal_revision", 0) or 0
+                        ),
+                        "diagnosis_id": str(first_terminal.get("diagnosis_id", "")),
+                        "dismissal_reason": str(first_terminal.get("dismissal_reason", "")),
+                        "resolution_source": "first_terminal_history_repair",
+                    }
+                )
+                request_changed = True
+                request_transition_count += 1
+                correction_events.append(
+                    {
+                        "request_id": request_id,
+                        "requirement_id": str(request.get("requirement_id", "")),
+                        "status": expected_status,
+                        "implementation_run_id": expected_run_id,
+                        "superseded_status": previous_status,
+                        "superseded_implementation_run_id": previous_run_id,
+                        "first_terminal_event_id": str(first_terminal.get("event_id", "")),
+                        "idempotency_key": f"codex-work-first-terminal-repair:{request_id}",
+                    }
+                )
+            for continuity in continuity_runs:
+                request_id = str(continuity.get("queue_request_id", ""))
+                controller_run_id = str(continuity.get("controller_run_id", ""))
+                if not request_id:
+                    continue
+                request = next(
+                    (item for item in requests if item.get("request_id") == request_id),
+                    None,
+                )
+                # Terminal queue outcomes are immutable. In particular, a late
+                # stale-worker failure must not overwrite completed work.
+                if request is not None and request.get("status") in terminal_request_statuses:
+                    resolution_key = str(request.get("resolution_idempotency_key", ""))
+                    if (
+                        request.get("resolution_source") == "managed_terminal_reconciliation"
+                        and resolution_key
+                    ):
+                        queue_events.append(
+                            {
+                                "request_id": request_id,
+                                "requirement_id": str(continuity.get("requirement_id", "")),
+                                "status": str(request.get("status", "")),
+                                "summary": str(request.get("summary", "")),
+                                "implementation_run_id": str(
+                                    request.get("implementation_run_id", "")
+                                ),
+                                "idempotency_key": resolution_key,
+                            }
+                        )
+                    continue
+                terminal = (
+                    next(
+                        (
+                            item for item in controller_runs
+                            if item.get("run_id") == controller_run_id
+                            and item.get("requirement_id") == continuity.get("requirement_id")
+                            and item.get("status") in {"COMPLETED", "FAILED", "BLOCKED"}
+                        ),
+                        None,
+                    )
+                    if controller_run_id
+                    else None
+                )
+                terminal_status = ""
+                summary = ""
+                resolution_run_id = controller_run_id
+                if terminal is not None:
+                    terminal_status = str(terminal["status"])
+                    evidence = terminal.get("evidence", {})
+                    summary = (
+                        str(evidence.get("summary", "")).strip()
+                        if isinstance(evidence, dict)
+                        else ""
+                    ) or f"Controller implementation ended {terminal_status.lower()}."
+                else:
+                    event_types = {
+                        str(item.get("event", ""))
+                        for item in (continuity.get("events", []) or [])
+                        if isinstance(item, dict)
+                    }
+                    safe_preclaim_failure = (
+                        str(continuity.get("status", "")).upper() == "FAILED"
+                        and bool(event_types & preclaim_failure_events)
+                    )
+                    if not safe_preclaim_failure:
+                        continue
+                    terminal_status = "FAILED"
+                    summary = (
+                        str(continuity.get("last_safe_error", "")).strip()
+                        or str(continuity.get("error", "")).strip()
+                        or "Managed implementation failed before fresh controller authority was acquired."
+                    )
+                    resolution_run_id = str(continuity.get("run_id", ""))
+
+                if terminal is not None and (
+                    continuity.get("status") != terminal_status
+                    or str(continuity.get("summary", "")) != summary
+                ):
+                    continuity.update(
+                        {
+                            "status": terminal_status,
+                            "summary": summary,
+                            "error": "" if terminal_status == "COMPLETED" else summary,
+                            "finished_at": str(terminal.get("completed_at", "")) or now,
+                            "heartbeat_at": str(terminal.get("completed_at", "")) or now,
+                            "worker_pid": None,
+                        }
+                    )
+                    continuity["events"] = next_event(
+                        continuity.get("events", []),
+                        "controller_terminal_evidence_reconciled",
+                        controller_run_id=controller_run_id,
+                    )
+                    continuity_changed = True
+                if request is None:
+                    continue
+                resolution_key = str(request.get("resolution_idempotency_key", ""))
+                if (
+                    request.get("status") != terminal_status
+                    or request.get("implementation_run_id") != resolution_run_id
+                ):
+                    resolution_key = (
+                        f"managed-terminal-reconciliation:{request_id}:"
+                        f"{resolution_run_id}:{terminal_status}"
+                    )
+                    request.update(
+                        {
+                            "status": terminal_status,
+                            "resolved_at": now,
+                            "summary": summary,
+                            "implementation_run_id": resolution_run_id,
+                            "resolution_source": "managed_terminal_reconciliation",
+                            "resolution_idempotency_key": resolution_key,
+                        }
+                    )
+                    request_changed = True
+                    request_transition_count += 1
+                if (
+                    request.get("resolution_source") == "managed_terminal_reconciliation"
+                    and resolution_key
+                ):
+                    queue_events.append(
+                        {
+                            "request_id": request_id,
+                            "requirement_id": str(continuity.get("requirement_id", "")),
+                            "status": terminal_status,
+                            "summary": summary,
+                            "implementation_run_id": resolution_run_id,
+                            "idempotency_key": resolution_key,
+                        }
+                    )
+            if continuity_changed:
+                _save_implementation_runs(continuity_runs, project_name)
+            if request_changed:
+                atomic_write_json(request_store, requests)
+
+        for event in queue_events:
+            append_history(
+                project_name,
+                {
+                    "event_id": str(uuid4()),
+                    "event_type": "codex_work_resolved",
+                    "actor": "deterministic-controller-reconciliation",
+                    **event,
+                },
+            )
+        for event in correction_events:
+            append_history(
+                project_name,
+                {
+                    "event_id": str(uuid4()),
+                    "event_type": "codex_work_terminal_conflict_repaired",
+                    "actor": "deterministic-controller-reconciliation",
+                    **event,
+                },
+            )
+        return request_transition_count + int(continuity_changed)
 
     def record_implementation_evidence(
         self,

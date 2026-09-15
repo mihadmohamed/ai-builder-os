@@ -132,8 +132,10 @@ class WorkspaceExecutorContinuityTests(unittest.TestCase):
 
     def test_spawned_worker_receives_only_required_import_roots(self) -> None:
         raw = self._write_run("QUEUED")
+        raw.update({"launch_state": "LAUNCHING", "worker_pid": None})
+        self.store.write_text(json.dumps([raw]))
         run = workspace._implementation_run_from_dict(raw)
-        process = SimpleNamespace(pid=321)
+        process = SimpleNamespace(pid=321, terminate=unittest.mock.Mock())
 
         with (
             patch.object(workspace, "_implementation_command", return_value=["worker"]),
@@ -146,6 +148,33 @@ class WorkspaceExecutorContinuityTests(unittest.TestCase):
             env["PYTHONPATH"].split(workspace.os.pathsep),
             [str(workspace._project_path("os-control-panel") / "src"), str(workspace.REPO_ROOT)],
         )
+
+    def test_scheduled_launch_is_compare_and_swap_and_spawns_once(self) -> None:
+        raw = self._write_run("QUEUED")
+        raw.update({"worker_pid": None, "launch_state": "SCHEDULED"})
+        self.store.write_text(json.dumps([raw]))
+        process = SimpleNamespace(pid=321, terminate=unittest.mock.Mock())
+
+        with patch.object(workspace.subprocess, "Popen", return_value=process) as popen:
+            first = workspace.launch_scheduled_implementation("run-1")
+            second = workspace.launch_scheduled_implementation("run-1")
+
+        self.assertEqual(first.worker_pid, 321)
+        self.assertEqual(second.worker_pid, 321)
+        self.assertEqual(second.launch_state, "SPAWNED")
+        popen.assert_called_once()
+
+    def test_reconciliation_preserves_scheduled_launch_and_rejects_blank_legacy_queue(self) -> None:
+        raw = self._write_run("QUEUED")
+        raw.update({"worker_pid": None, "launch_state": "SCHEDULED"})
+        self.store.write_text(json.dumps([raw]))
+        self.assertEqual(workspace.reconcile_implementation_runs("demo")[0].status, "QUEUED")
+
+        raw.update({"attempt_id": "", "launch_state": ""})
+        self.store.write_text(json.dumps([raw]))
+        rejected = workspace.reconcile_implementation_runs("demo")[0]
+        self.assertEqual(rejected.status, "FAILED")
+        self.assertIn("no attempt identity", rejected.error)
 
     def test_recent_heartbeat_tolerates_denied_process_inspection(self) -> None:
         raw = self._write_run("RUNNING")

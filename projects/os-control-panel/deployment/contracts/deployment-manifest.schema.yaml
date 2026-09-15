@@ -1,0 +1,41 @@
+schema_version: 2026-09-09.deployment.v1
+project:
+  id: example-application
+  application_name: Example Application
+  repository_path: .
+build:
+  type: docker
+  dockerfile: Dockerfile
+  context: .
+service:
+  name: web
+  internal_port: 8000
+  health_endpoint: /health
+  restart: unless-stopped
+  network: app-host
+environment:
+  name: local-production
+  required: []
+persistence:
+  enabled: false
+  volumes: []
+  backup_required: false
+dependencies:
+  postgres: false
+  local_llm: false
+  external:
+    - id: example-provider
+      kind: https
+      required_environment:
+        - EXAMPLE_PROVIDER_URL
+        - EXAMPLE_PROVIDER_TOKEN
+      url_environment: EXAMPLE_PROVIDER_URL
+      persistent: false
+routing:
+  enabled: true
+  path: /apps/example-application
+  path_mode: strip
+migrations:
+  risk: none
+version:
+  source: git

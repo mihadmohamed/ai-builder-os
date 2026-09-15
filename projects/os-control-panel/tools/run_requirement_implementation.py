@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -19,6 +20,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from workspace import (  # noqa: E402
+    bind_implementation_worker,
     build_requirement_implementation_prompt,
     list_implementation_runs,
     load_project_ui_runtime,
@@ -127,17 +129,29 @@ def main() -> int:
     ):
         raise ValueError("Managed worker arguments do not match the current queued attempt")
 
+    # The child, not the spawning supervisor, authoritatively binds this exact
+    # process to the queued attempt before availability checks or model work.
+    run = bind_implementation_worker(args.run_id, args.attempt_id, os.getpid())
+    controller = WorkflowController()
+
     try:
         availability = CodexAppServerClient().availability()
     except (CodexAppServerError, FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
-        mark_implementation_waiting(
+        detail = safe_error(str(exc))
+        update_implementation_run(
             args.run_id,
-            reason="Codex App Server is temporarily unavailable.",
-            safe_detail=str(exc),
+            status="FAILED",
+            error=detail,
+            last_safe_error=detail,
+            finished_at=datetime.now(timezone.utc).isoformat(),
             app_server_status="unavailable",
+            event=("prelaunch_availability_failed", {}),
             expected_attempt_id=args.attempt_id,
+            expected_statuses=("QUEUED",),
+            clear_worker_pid=True,
         )
-        return RETRY_EXIT_CODE
+        controller.reconcile_managed_implementation_terminals(args.project_name)
+        return 1
     if not availability.available:
         mark_implementation_waiting(
             args.run_id,
@@ -149,7 +163,6 @@ def main() -> int:
 
     started_at = datetime.now(timezone.utc).isoformat()
     attempt_id = args.attempt_id
-    controller = WorkflowController()
     try:
         preparation = controller.prepare_managed_implementation_attempt(
             args.project_name, args.run_id, attempt_id
@@ -167,6 +180,7 @@ def main() -> int:
             expected_statuses=("QUEUED",),
             clear_worker_pid=True,
         )
+        controller.reconcile_managed_implementation_terminals(args.project_name)
         return 1
     if preparation["state"] == "TERMINAL_EVIDENCE":
         terminal_status = str(preparation["status"])
@@ -198,6 +212,8 @@ def main() -> int:
             args.requirement_id,
             executor="managed_codex_exec",
             idempotency_key=f"managed-attempt:{run.run_id}:{attempt_id}",
+            continuity_run_id=run.run_id,
+            attempt_id=attempt_id,
         )
     except Exception as exc:
         detail = safe_error(str(exc))
@@ -211,6 +227,7 @@ def main() -> int:
             expected_attempt_id=attempt_id,
             expected_statuses=("QUEUED",),
         )
+        controller.reconcile_managed_implementation_terminals(args.project_name)
         return 1
     run = update_implementation_run(
         args.run_id,
@@ -283,19 +300,19 @@ def main() -> int:
                 tests=[],
                 status="FAILED",
             )
-        except Exception:
-            pass
-        update_implementation_run(
-            args.run_id,
-            status="FAILED",
-            error=detail,
-            last_safe_error=detail,
-            finished_at=datetime.now(timezone.utc).isoformat(),
-            event=("executor_attempt_failed", {"category": "worker_exception"}),
-            expected_attempt_id=attempt_id,
-            expected_statuses=("RUNNING",),
-            clear_worker_pid=True,
-        )
+        except Exception as evidence_exc:
+            evidence_detail = safe_error(str(evidence_exc))
+            update_implementation_run(
+                args.run_id,
+                error=evidence_detail,
+                last_safe_error=evidence_detail,
+                heartbeat_at=datetime.now(timezone.utc).isoformat(),
+                event=("controller_terminal_evidence_failed", {}),
+                expected_attempt_id=attempt_id,
+                expected_statuses=("RUNNING",),
+            )
+            return 1
+        controller.reconcile_managed_implementation_terminals(args.project_name)
         return 1
 
     summary = _read_output(output_path)
@@ -356,30 +373,20 @@ def main() -> int:
                 tests=[],
                 status="FAILED",
             )
-            if run.queue_request_id:
-                controller.resolve_codex_work_request(
-                    args.project_name,
-                    run.queue_request_id,
-                    actor="managed_codex_exec",
-                    status="FAILED",
-                    summary=classification.safe_error,
-                    implementation_run_id=packet.run_id,
-                )
-        except Exception:
-            pass
-        update_implementation_run(
-            args.run_id,
-            status="FAILED",
-            summary=summary,
-            error=classification.safe_error,
-            last_exit_code=result.returncode,
-            last_safe_error=classification.safe_error,
-            finished_at=finished_at,
-            event=("executor_attempt_failed", {"category": classification.category}),
-            expected_attempt_id=attempt_id,
-            expected_statuses=("RUNNING",),
-            clear_worker_pid=True,
-        )
+        except Exception as evidence_exc:
+            evidence_detail = safe_error(str(evidence_exc))
+            update_implementation_run(
+                args.run_id,
+                error=evidence_detail,
+                last_exit_code=result.returncode,
+                last_safe_error=evidence_detail,
+                heartbeat_at=finished_at,
+                event=("controller_terminal_evidence_failed", {}),
+                expected_attempt_id=attempt_id,
+                expected_statuses=("RUNNING",),
+            )
+            return result.returncode
+        controller.reconcile_managed_implementation_terminals(args.project_name)
         return result.returncode
 
     try:
@@ -399,17 +406,7 @@ def main() -> int:
             tests=[],
             status="FAILED",
         )
-        update_implementation_run(
-            args.run_id,
-            status="FAILED",
-            error=detail,
-            last_safe_error=detail,
-            finished_at=finished_at,
-            event=("completion_report_rejected", {}),
-            expected_attempt_id=attempt_id,
-            expected_statuses=("RUNNING",),
-            clear_worker_pid=True,
-        )
+        controller.reconcile_managed_implementation_terminals(args.project_name)
         return 1
 
     runtime = project_runtime_profile(load_project_ui_runtime(args.project_name))
@@ -426,16 +423,7 @@ def main() -> int:
                 tests=[*report.tests, verification_detail],
                 status="FAILED",
             )
-            update_implementation_run(
-                args.run_id,
-                status="FAILED",
-                summary=combined_summary,
-                error=verification_detail or "Web app browser verification failed.",
-                finished_at=datetime.now(timezone.utc).isoformat(),
-                expected_attempt_id=attempt_id,
-                expected_statuses=("RUNNING",),
-                clear_worker_pid=True,
-            )
+            controller.reconcile_managed_implementation_terminals(args.project_name)
             return 1
         report = type(report)(
             summary="\n\n".join((report.summary, verification_detail)).strip(),
@@ -456,28 +444,7 @@ def main() -> int:
         source_requirements_sha256=sha256_file(target_root / "product" / "requirements.md"),
         source_tasks_sha256=sha256_file(target_root / "product" / "tasks.md"),
     )
-
-    update_implementation_run(
-        args.run_id,
-        status="COMPLETED",
-        summary=report.summary,
-        error="",
-        finished_at=finished_at,
-        heartbeat_at=finished_at,
-        event=("executor_attempt_completed", {"attempt_id": attempt_id}),
-        expected_attempt_id=attempt_id,
-        expected_statuses=("RUNNING",),
-        clear_worker_pid=True,
-    )
-    if run.queue_request_id:
-        controller.resolve_codex_work_request(
-            args.project_name,
-            run.queue_request_id,
-            actor="managed_codex_exec",
-            status="COMPLETED",
-            summary=report.summary,
-            implementation_run_id=packet.run_id,
-        )
+    controller.reconcile_managed_implementation_terminals(args.project_name)
     return 0
 
 

@@ -45,6 +45,16 @@ The controller classifies every exposed action as read-only, reversible coordina
 
 On supported Codex hosts, `decide_pm_proposal` elicits a native Approve, Reject, or Cancel form and revalidates the exact proposal immediately before application. `decide_external_approval` separately authorizes one exact external side effect. API-billed start and resume operations each have their own native prompt. Cancellation, unsupported or invisible elicitation, timeout, malformed responses, and stale state leave the action pending without side effects. When native requirement elicitation does not succeed, Codex must render the exact safe sealed proposal revision in chat before requesting explicit fallback confirmation; the Streamlit Workflow Inbox remains the other fallback.
 
+Interrupted implementation-lease recovery follows the same native-first human
+interface boundary. If native elicitation does not succeed, the controller
+persists and renders one privacy-safe pending recovery action bound to the
+active run, current source hashes, and full seal. Chat approval is accepted only
+through the dedicated fallback decision after that exact rendering. Approval is
+single-use, revokes the inaccessible credential before issuing one fresh scoped
+lease, and records privacy-safe history; rejection changes no lease. Missing
+rendering, ambiguity, source drift, wrong run or seal, expiry, concurrency, and
+replay fail closed.
+
 Codex sandbox/MCP security approval is not Product Director approval. Project configuration keeps MCP elicitation human-reviewed even when other security prompts could be reviewed automatically. MCP annotations are host hints only; server-side controller policy remains authoritative.
 
 Never bypass product or external-action approvals. SDK tools marked `needs_approval` serialize `RunState` before side effects; resolution resumes that exact API-backed state and applies only to the displayed call.

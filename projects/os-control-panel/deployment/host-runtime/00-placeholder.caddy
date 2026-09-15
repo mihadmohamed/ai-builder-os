@@ -1,0 +1,1 @@
+# Keeps the Caddy import valid before the first application route is promoted.

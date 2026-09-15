@@ -3705,13 +3705,9 @@ Assumptions:
 Open questions:
 - None blocking requirement approval. The architect review must recommend the minimal common contract and safe phased migration before tasks are derived.
 
----
-
-## Backlog (Not yet prioritised)
-
 ### R116 — Run the first real Codex-native self-optimisation experiment
 
-Status: BACKLOG
+Status: DONE
 Priority: HIGH
 Effort: L
 Description:
@@ -3748,6 +3744,127 @@ At least one preferred workflow will accumulate adequate operational evidence af
 
 Open questions:
 Workflow selection remains evidence-driven between the two approved options.
+
+Approved candidate experiment:
+- Originating signal: signal-780f8b616aa2dd7e4beb, a 28.19% PM/task_plan median active-execution latency increase across two non-overlapping five-run operational windows with quality and guardrails at 1.0.
+- Diagnosis: diagnosis-r116-taskplan-latency-v1. The primary hypothesis is that first-50 chronological PM evidence selection increases irrelevant OS-controlled context and contributes to task-plan latency; missing token/model/tool/context metrics and task complexity remain explicit counter-evidence.
+- Intervention: for PM/task_plan only, replace first-50 chronological product-history selection with deterministic target-aware, newest-first retrieval capped at 12 references; retain exact target and authorization-lineage events, source-state hashes, source availability, privacy filtering, canonical expansion, selection-policy identity, and omitted-count metadata.
+- Capability marker: increment PM/task_plan only; retain older evidence contracts and baseline windows as separate compatible history.
+- Baseline payload: 24,468 bytes total, 22,212 product-history bytes, 50 references, zero explicitly scoped R116 references.
+- Candidate threshold: at least 50% lower attributable evidence-packet bytes and at least one exact-target lineage reference.
+- Adoption threshold: once five compatible operational candidate task plans exist, median active-execution latency improves at least 20%, every run succeeds, deterministic quality remains 1.0, and guardrail pass rate remains 1.0.
+- Falsification: reject if payload reduction is below 50%, required lineage is omitted, any quality/guardrail dimension regresses, or five compatible runs do not improve median latency by 20%.
+- Minimum evidence: one real operational candidate evidence call validates payload and targeting only; fewer than five compatible candidate task plans force an inconclusive decision and continued monitoring, never adoption.
+- Risk: medium. Product Director and Architect review are required before Engineer implementation.
+
+### R121 — Guarantee managed initial execution for controller-native handoffs
+
+Status: DONE
+Priority: HIGH
+Effort: M
+Description:
+Problem statement:
+R119 introduced durable controller-native continuity, but registering a managed handoff currently creates a QUEUED run without an initial attempt identity or worker. The supervisor only resumes WAITING_FOR_EXECUTOR runs, so the registered run becomes stale and fails while implementation may continue under an unprotected direct claim. In addition, interrupted-lease recovery can become impossible when the host does not render its native confirmation dialogue.
+
+Target user:
+Product Director and operators relying on governed Codex-native delivery to survive usage-limit interruptions and host confirmation-dialogue failures.
+
+Core job-to-be-done:
+Make every controller-native implementation handoff enter one authoritative managed execution lifecycle before substantive work, including the first attempt, and permit the Product Director to complete an exact sealed recovery approval in chat when native confirmation is unavailable.
+
+Desired outcome:
+A claimed implementation work request atomically binds to one project-scoped continuity run and exactly one initial managed attempt owner. The managed worker—not the coordinating chat—acquires fresh bounded implementation authority, enters durable waiting on an authoritative temporary Codex limit, and is resumed exactly once by the supervisor after availability returns. Native recovery confirmation remains preferred; after a failed or unavailable native attempt, the controller can render a privacy-safe exact-action descriptor in chat and accept one unambiguous Product Director decision bound to that action's run ID, seal, and current source state.
+
+Success and acceptance evidence:
+- Registering or reusing a controller implementation handoff atomically establishes an initial attempt identity and launches or safely schedules exactly one managed worker.
+- The coordinating chat cannot hold a competing implementation lease or perform substantive implementation after handoff.
+- Missing spawn, crash-before-spawn, duplicate registration, duplicate supervisor wake-up, PID reuse, stale heartbeat, and process restart fail closed without orphaning or double-running work.
+- Authoritative pre-launch or mid-run usage exhaustion enters WAITING_FOR_EXECUTOR with no reusable lease; ordinary and unknown failures remain terminal failures.
+- After reset, the installed supervisor revalidates request, requirement, tasks, authorization, source hashes, repository scope, terminal evidence, and process identity before one fresh attempt acquires new authority.
+- Terminal controller evidence wins over late worker or supervisor activity, and queue, continuity, implementation-claim, and task state reconcile exactly once.
+- Existing failed/queued continuity records migrate or remain inspectable without becoming new execution authority.
+- A controlled production-runtime test proves initial launch, deterministic mid-run usage-limit waiting, supervisor restart, post-reset fresh recovery, and exact-once harmless completion without manufacturing real exhaustion.
+- When native lease-recovery confirmation is cancelled, invisible, timed out, malformed, unsupported, or unavailable, the controller renders the exact privacy-safe sealed action in chat before requesting a decision.
+- Chat approval succeeds only for an unambiguous authenticated Product Director response bound to the displayed run ID and exact current seal; stale, ambiguous, mismatched, replayed, or unrendered approvals change no state.
+- Approved fallback recovery revokes the inaccessible credential before minting one fresh scope-bound lease, never reveals or persists either bearer token, revalidates source and work-request lineage, and appends one privacy-safe audit event.
+
+Constraints:
+- Preserve completed R119 and R120 as immutable history and deliver this as a lineage-bound follow-up.
+- Retain CodexWorkRequest as queue authority, the project-scoped ImplementationRun as continuity authority, and the deterministic controller as claim, approval, task, and terminal-evidence authority.
+- Persist no lease token, credential, account identity, prompt, hidden reasoning, raw protocol frame, or full stderr.
+- Do not invoke the OpenAI Agents SDK/API, consume reset credits, depend on conversation restoration, deploy, publish, or weaken any PM, Product Director, mockup, repository, or external-action gate.
+- Native confirmation remains preferred. Chat fallback is explicit, exact-action-bound, single-use, audited, and available only after native confirmation did not succeed; it must never become automatic recovery or a generic approval bypass.
+- Require focused negative tests for missing render, stale source state, wrong run, wrong seal, duplicate decision, rejection, cancellation, concurrency, expired lease, and token non-persistence.
+
+Out of scope:
+Generic executor routing, API fallback, multi-host execution, reset-credit automation, resuming arbitrary Codex chats, accepting free-form approval without an exact rendered action, and unrelated execution-control redesign.
+
+Assumptions:
+The supported local Codex CLI, project registry, controller locks, installed per-user supervisor, and authenticated current Codex conversation remain the execution boundary.
+
+Open questions:
+None.
+
+### R122 — MAC-INFRA-R2 — Add reliable local deployment integration
+
+Status: IN_PROGRESS
+Priority: HIGH
+Effort: L
+Description:
+Problem statement:
+AI Builder OS can build and run applications through development commands, but it lacks a reliable production-like deployment capability for the completed Mac mini application host. Operators currently risk project-specific Docker, routing, startup, health, and rollback steps that are difficult to repeat, inspect, or recover.
+
+Target user:
+The Product Director and technically capable operators deploying AI Builder OS projects to the private Mac mini host, plus supported projects beginning with Career Coach Assistant.
+
+Core job-to-be-done:
+Take a supported project through one canonical, machine-readable lifecycle that validates deployment readiness, builds an identifiable production artefact, starts and verifies a candidate, promotes it safely through shared host infrastructure, records state and history, and preserves or restores the last-known-good application version when deployment fails.
+
+Desired outcome:
+AI Builder OS provides one lightweight local deployment entry point and explicit project manifest schema. A compliant project can be deployed and updated repeatedly without remembering project-specific Docker, Compose, Caddy, port, or startup commands. Deployment remains distinct from development execution, persists versioned state and evidence, protects persistent data, and survives process, container, and Mac reboot recovery. Career Coach Assistant becomes the first real consumer only after the same standard passes disposable validation.
+
+Success and acceptance evidence:
+- Inspect the delivered MAC-INFRA-R1 host implementation as source of truth and verify Docker/Compose, Caddy, Tailscale, PostgreSQL, Ollama/Qwen, health tooling, persistent storage, backup/restore, and reboot recovery before designing integration.
+- Define and validate a versioned deployment manifest covering stable project/application/service identity; repository and environment; production Docker build; Compose-compatible service metadata; internal port; environment-variable documentation and required-secret presence; HTTP health endpoint; restart policy; version/build identity; route; persistence, volumes, database, migrations, backups, and shared-infrastructure dependencies including local LLM.
+- Report PASS, FAIL, or NOT_APPLICABLE for every contract item and return DEPLOYMENT_BLOCKED without touching a live service when preflight or mandatory validation fails.
+- Implement one canonical deployment workflow with persisted deployment IDs, commit/build/image identity, lifecycle timestamps, route, health, previous deployment, last-known-good, rollback state, structured summaries, and retained preflight, build, deployment, health, and rollback logs.
+- Support at least NOT_DEPLOYED, PREFLIGHT, BUILDING, BUILD_FAILED, DEPLOYING, HEALTH_CHECKING, DEPLOYED, DEPLOYMENT_FAILED, ROLLING_BACK, ROLLBACK_SUCCEEDED, and ROLLBACK_FAILED states.
+- Build an immutable production candidate without replacing the live release; validate process/container, HTTP health within timeout, and declared database or local-LLM dependencies before promotion.
+- Promote only a healthy candidate, perform a short post-route-switch validation, update LAST_KNOWN_GOOD only after success, and retain the prior healthy release as a rollback candidate.
+- On build failure, preserve live unchanged. On candidate-health failure, remove the failed candidate and preserve live. On immediate post-promotion failure, restore the previous route/release, recheck health, and record ROLLBACK_SUCCEEDED or ROLLBACK_FAILED with operator action.
+- Never roll back persistent data or restore an old database backup automatically because an application release failed. Detect migration risk; prefer backward-compatible additive migrations; require explicit approval for non-backward-compatible or rollback-reducing migrations.
+- Automate safe Caddy route allocation, validation, reload, route verification, and conflict-free internal port management without allowing an invalid candidate configuration to break existing applications.
+- Use existing shared Caddy, PostgreSQL, Tailscale, Ollama/provider abstraction, backup, and health facilities unless an exception is separately approved; allocate per-project PostgreSQL database/user credentials where required and keep database/Ollama unexposed publicly.
+- Provide canonical deploy, status, current/previous/LKG version, history, deployment/application/build/health/rollback log, and exceptional manual rollback operations with actionable stage, live-impact, rollback, and next-step summaries.
+- Begin delivery with a rendered operator workflow/mockup validation task for any material status, history, log, rollback, or onboarding surface, covering affected routes/states, desktop/mobile behaviour where applicable, and a functionality-preservation map; obtain explicit Product Director approval before implementing that surface.
+- Prove deployment, update, preflight failure, build failure, health failure, post-promotion rollback, persistent-data survival, reboot recovery, and no dependency on Codex, VS Code, Terminal, or development servers using a disposable validation application before Career Coach Assistant.
+- Separately inspect Career Coach framework/runtime, persistence, environment, health, deployment assumptions, production-readiness gaps, and dependencies; adapt only deployment concerns; then deploy it through the same standard with no bespoke bypass.
+- Career Coach acceptance proves stable private route access over authorised Tailscale, production runtime independence, container and Mac reboot recovery, harmless visible update deployment, retained history, controlled build failure with live preserved, unhealthy candidate rollback or blocked promotion, and persistent-state survival.
+- Complete operator handoff documentation for deployment contract, lifecycle, rollback, state, onboarding, Career Coach deployment, troubleshooting, and operations.
+
+Constraints:
+- Keep R122 BACKLOG while R121 is active and preserve all existing one-at-a-time, PM, mockup, repository, implementation-claim, privacy, and external-action gates.
+- Existing Mac mini, Docker/Compose, Caddy, Tailscale, PostgreSQL, Ollama, local model provider, backup, and health infrastructure are the mandated target/defaults.
+- Production cannot use npm run dev, uvicorn --reload, streamlit run, python app.py, or another development-only runtime without an approved technical exception.
+- Remain appropriate for one Apple M4 Mac mini with 16 GB unified memory and an existing Qwen 3.5 9B Q4 workload. Do not introduce Kubernetes, a service mesh, multi-node orchestration, heavyweight always-on build infrastructure, or unnecessary duplicate services.
+- Mandatory recurring deployment-platform cost remains £0.
+- Preserve private Tailscale access, no public router port forwarding, secrets outside Git, least-privilege credentials, and no public PostgreSQL or Ollama exposure.
+- Human approval is required for public exposure, recurring cost, a new infrastructure or database platform, bypassing shared infrastructure, non-backward-compatible migration, reduced rollback protection, persistent-data removal, host-security changes, or Kubernetes-equivalent orchestration.
+- Machine-specific runtime state, credentials, secrets, backups, and sensitive deployment data must not enter public canonical product files or source control.
+- Career Coach changes, deployment, real-data use, or changes to its existing hosted environment require separate project eligibility, claims, privacy review, and applicable approval.
+
+Out of scope:
+Native mobile or App Store deployment, public cloud deployment, Kubernetes, multi-node scheduling, autoscaling, high availability, public load balancing, paid CI/CD dependencies, sophisticated service mesh, enterprise secrets or observability platforms, automatic product redesign, and unrelated Career Coach feature work.
+
+Assumptions:
+The completed Mac mini host remains available and operator-controlled. The initial Career Coach local deployment is a parallel private validation using synthetic or explicitly approved non-sensitive data. Candidate strategy may be blue/green or a lighter safe alternative after resource measurement. Portable deployment contracts live in AI Builder OS while machine-specific state remains in the private host boundary.
+
+Open questions:
+Before Career Coach onboarding, decide whether local production remains parallel to or replaces the existing hosted deployment. During task planning, select the smallest safe candidate-release mechanism and define the governed cross-project handoff/evidence lineage.
+
+---
+
+## Backlog (Not yet prioritised)
 
 ### R117 — Bootstrap targeted context architecture only from evidence
 
@@ -3787,6 +3904,49 @@ The first experiment may justify only one narrow intervention or no context arch
 
 Open questions:
 The selected component remains intentionally unresolved until experiment evidence exists.
+
+### R124 — Reconcile legacy zero-number scaffold tasks
+
+Status: BACKLOG
+Priority: MEDIUM
+Effort: S
+Description:
+Problem statement:
+Projects created by an earlier scaffold may contain a legacy Task 0 linked to nonexistent R0. The current controller still selects that task as the next action, but PM task updates reject non-positive task numbers and implementation evidence requires a known requirement. This leaves an otherwise completed project in a false unfinished state with no governed reconciliation path.
+
+Target user:
+Product Directors and operators maintaining projects created by older AI Builder OS scaffolds.
+
+Core job-to-be-done:
+Safely reconcile a legacy zero-number scaffold task using attributable validation evidence, without directly editing canonical files, inventing a requirement, renumbering history, or bypassing controller claims and approvals.
+
+Desired outcome:
+Completed projects no longer surface obsolete Task 0 work, while canonical history records exactly why and how the legacy task was retired or reconciled.
+
+Success and acceptance evidence:
+- The controller detects a zero-number task whose requirement IDs do not resolve to canonical requirements and classifies it as a legacy scaffold record rather than executable delivery.
+- A governed operation can retire or reconcile that task only with an explicit reason and attributable evidence that its validation purpose has been superseded or completed.
+- The operation preserves the original task number, title, body, requirement links, and historical evidence; it does not silently renumber or delete the record.
+- `get_next_action` excludes reconciled or retired legacy tasks and returns an idle/decision-ready state when no genuine work remains.
+- Normal positive-number tasks, known requirement links, one-active-requirement behavior, implementation claims, PM proposals, and completion evidence remain unchanged.
+- A regression fixture matching career-coach-assistant proves Task 0 no longer produces a false Engineer recommendation after reconciliation.
+- Negative tests reject arbitrary zero-number creation, active genuine work, missing evidence, unknown task mutations, and direct completion without the governed operation.
+
+Constraints:
+- Preserve canonical requirements, completed task evidence, append-only history, and existing project identity.
+- Do not create a fake R0 requirement or relink the legacy task to an unrelated completed requirement.
+- Do not permit general task deletion, renumbering, or PM completion claims.
+- Keep reconciliation deterministic, auditable, idempotent, and scoped to verified legacy scaffold records.
+- Do not change API billing, executor routing, publication, deployment, or approval boundaries.
+
+Out of scope:
+General task deletion; bulk task renumbering; reopening completed requirements; changing ordinary task status semantics; editing the Career Coach application; deployment; and cleanup of valid unfinished tasks.
+
+Assumptions:
+The existing TaskBlock format can represent a terminal legacy state or an equivalent controller-owned reconciliation marker without destructive migration.
+
+Open questions:
+None blocking requirement creation.
 
 ---
 

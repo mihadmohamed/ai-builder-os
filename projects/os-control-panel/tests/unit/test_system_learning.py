@@ -376,6 +376,36 @@ class SystemLearningTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "design is immutable"):
             store.save_experiment(adopted.model_copy(update={"intervention": "Different intervention"}))
 
+    def test_inconclusive_experiment_can_retain_observation_before_candidate_window_exists(self) -> None:
+        store = SystemLearningStore("demo")
+        experiment = OptimisationExperiment(
+            experiment_id="E-observation", signal_id="S-observation", diagnosis_id="D-observation",
+            hypothesis="Target-aware evidence reduces irrelevant context.",
+            intervention="Select target-aware evidence.", baseline_run_ids=["baseline-run"],
+            candidate_observation_ids=["context-observation"],
+            expected_effect="At least 50% fewer attributable evidence bytes.", success_threshold=0.50,
+            safety_guardrails=["Authorization lineage remains present."], minimum_evidence=5,
+            falsification_condition="Payload or safety threshold fails.", change_risk="medium",
+            status="inconclusive", decision_reasons=["insufficient_candidate_task_plan_runs"],
+            created_at="2026-01-01T00:00:00+00:00",
+        )
+        store.save_experiment(experiment)
+        saved = store.experiment("E-observation")
+        self.assertEqual(saved.candidate_run_ids, [])
+        self.assertEqual(saved.candidate_observation_ids, ["context-observation"])
+        self.assertEqual(saved.status, "inconclusive")
+
+    def test_experiment_requires_candidate_run_or_observation_identity(self) -> None:
+        with self.assertRaisesRegex(ValueError, "candidate run or observation evidence"):
+            OptimisationExperiment(
+                experiment_id="E-empty", signal_id="S-empty", diagnosis_id="D-empty",
+                hypothesis="Candidate evidence exists.", intervention="Use the candidate.",
+                baseline_run_ids=["baseline-run"], expected_effect="Lower context.",
+                success_threshold=0.50, safety_guardrails=["Approvals unchanged."],
+                falsification_condition="Evidence is missing.", change_risk="medium",
+                created_at="2026-01-01T00:00:00+00:00",
+            )
+
     def test_paused_run_may_finalize_once_but_final_run_is_immutable(self) -> None:
         store = SystemLearningStore("demo")
         paused = self.make_run(1).model_copy(update={"state": "incomplete", "outcome": "paused"})
@@ -961,6 +991,15 @@ None."""
         self.assertEqual(store.baseline(role="PM", workflow_mode="task_plan").metrics["latency_seconds"].sample_count, 10)
         self.assertIn("Detected signals: 0", report.comparison_status["pm.task_plan"])
         self.assertEqual(store.signals(), [])
+
+    def test_r116_capability_marker_changes_only_pm_task_plan(self) -> None:
+        task_plan = resolve_runtime_capability("PM", "task_plan")
+        requirement_draft = resolve_runtime_capability("PM", "requirement_draft")
+        architect = resolve_runtime_capability("Architect", "default")
+        self.assertEqual(task_plan.capability_version, "2026-09-08.r116.candidate-v1")
+        self.assertEqual(task_plan.change_marker, task_plan.capability_version)
+        self.assertEqual(requirement_draft.capability_version, "2026-08-23.r108.v1")
+        self.assertEqual(architect.capability_version, "2026-08-23.r108.v1")
 
     def test_quality_compatibility_change_requires_separate_baseline(self) -> None:
         artifact = self.codex_quality_artifacts(1)[1]

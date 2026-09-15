@@ -1,0 +1,33 @@
+schema_version: 2026-09-09.deployment.v1
+project:
+  id: r122-disposable-app
+  application_name: R122 Disposable Validation App
+  repository_path: .
+build:
+  type: docker
+  dockerfile: Dockerfile.broken
+  context: .
+service:
+  name: web
+  internal_port: 8000
+  health_endpoint: /health
+  restart: unless-stopped
+  network: app-host
+environment:
+  name: local-production-validation
+  required: []
+persistence:
+  enabled: true
+  volumes:
+    - r122-disposable-data:/data
+  backup_required: false
+dependencies:
+  postgres: false
+  local_llm: false
+routing:
+  enabled: true
+  path: /apps/r122-disposable
+migrations:
+  risk: none
+version:
+  source: git

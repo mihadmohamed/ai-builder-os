@@ -38,6 +38,83 @@ def project_mcp_parameters(
 
 
 class CodexBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_recovery_failure_returns_rendered_chat_fallback(self) -> None:
+        class Context:
+            async def elicit(self, **_: object) -> object:
+                raise RuntimeError("native UI unavailable")
+
+        controller = mock.Mock()
+        controller.describe_implementation_lease_recovery.return_value = {
+            "risk": "reversible_coordination",
+            "project_name": "demo",
+            "action_name": "recover_implementation_lease",
+            "target_type": "implementation_lease",
+            "target_id": "run-1",
+            "target_revision": 0,
+            "summary": "Recover lease.",
+            "actor_boundary": "product-director-human",
+            "idempotency_identity": "recover:run-1",
+            "source_state": {},
+            "sealed_payload_sha256": "a" * 64,
+        }
+        controller.prepare_implementation_lease_recovery_chat_fallback.return_value = {
+            "status": "PENDING_APPROVAL",
+            "run_id": "run-1",
+            "sealed_payload_sha256": "a" * 64,
+            "markdown": "exact recovery action",
+        }
+        with mock.patch.object(bridge_server, "_controller", return_value=controller):
+            result = await bridge_server.recover_implementation_lease(
+                Context(), "demo", "run-1"
+            )
+
+        self.assertEqual(result["status"], "FALLBACK_REQUIRED")
+        self.assertEqual(result["chat_fallback"]["markdown"], "exact recovery action")
+        controller.recover_implementation_lease.assert_not_called()
+
+    async def test_native_recovery_cancel_returns_fallback_without_recovery(self) -> None:
+        class Context:
+            async def elicit(self, **_: object) -> object:
+                return mock.Mock(action="cancel", data=None)
+
+        controller = mock.Mock()
+        controller.describe_implementation_lease_recovery.return_value = {
+            "risk": "reversible_coordination", "project_name": "demo",
+            "action_name": "recover_implementation_lease",
+            "target_type": "implementation_lease", "target_id": "run-1",
+            "target_revision": 0, "summary": "Recover lease.",
+            "actor_boundary": "product-director-human",
+            "idempotency_identity": "recover:run-1", "source_state": {},
+            "sealed_payload_sha256": "a" * 64,
+        }
+        controller.prepare_implementation_lease_recovery_chat_fallback.return_value = {
+            "status": "PENDING_APPROVAL", "run_id": "run-1",
+            "sealed_payload_sha256": "a" * 64, "markdown": "exact recovery action",
+        }
+        with mock.patch.object(bridge_server, "_controller", return_value=controller):
+            result = await bridge_server.recover_implementation_lease(
+                Context(), "demo", "run-1"
+            )
+
+        self.assertEqual(result["status"], "FALLBACK_REQUIRED")
+        controller.recover_implementation_lease.assert_not_called()
+
+    async def test_chat_recovery_decision_passes_exact_seal_and_actor(self) -> None:
+        controller = mock.Mock()
+        controller.decide_implementation_lease_recovery_chat_fallback.return_value = {
+            "status": "REJECTED", "run_id": "run-1"
+        }
+        with mock.patch.object(bridge_server, "_controller", return_value=controller):
+            result = bridge_server.decide_implementation_lease_recovery_chat_fallback(
+                "demo", "run-1", "b" * 64, "reject", "product-director-chat"
+            )
+
+        self.assertEqual(result["status"], "REJECTED")
+        controller.decide_implementation_lease_recovery_chat_fallback.assert_called_once_with(
+            "demo", "run-1", expected_seal="b" * 64,
+            decision="reject", actor="product-director-chat",
+        )
+
     async def test_tool_attribution_is_best_effort_and_preserves_result(self) -> None:
         controller = mock.Mock()
         controller.next_action.return_value.to_dict.return_value = {"action": "WAIT"}
@@ -194,11 +271,14 @@ class CodexBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "submit_pm_proposal",
                 "describe_pm_proposal_action",
                 "render_pm_proposal_chat_fallback",
+                "render_implementation_lease_recovery_chat_fallback",
+                "decide_implementation_lease_recovery_chat_fallback",
                 "decide_pm_proposal",
                 "approve_pm_proposal",
                 "reject_pm_proposal",
                 "claim_implementation",
                 "record_implementation_evidence",
+                "recover_implementation_lease",
                 "start_agent_workflow",
                 "list_agent_approvals",
                 "list_external_approvals",

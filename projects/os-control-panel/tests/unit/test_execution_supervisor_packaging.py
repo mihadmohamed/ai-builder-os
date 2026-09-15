@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +34,33 @@ class ExecutionSupervisorPackagingTests(unittest.TestCase):
         self.assertNotIn("api_key", rendered)
         self.assertNotIn("launchdaemon", rendered)
 
+    def test_install_accepts_bootstrap_eio_only_when_exact_service_is_loaded(self) -> None:
+        with (
+            patch.object(MODULE, "write_plist", return_value=Path("/tmp/supervisor.plist")),
+            patch.object(MODULE, "_launchctl", side_effect=[0, 5]) as launchctl,
+            patch.object(MODULE, "_service_is_loaded", return_value=True) as loaded,
+            patch.object(MODULE, "build_parser") as parser,
+        ):
+            parser.return_value.parse_args.return_value = SimpleNamespace(
+                action="install", destination=Path("/tmp/supervisor.plist")
+            )
+            self.assertEqual(MODULE.main(), 0)
+
+        self.assertEqual(launchctl.call_count, 2)
+        loaded.assert_called_once()
+
+    def test_install_preserves_real_bootstrap_failure_when_service_is_absent(self) -> None:
+        with (
+            patch.object(MODULE, "write_plist", return_value=Path("/tmp/supervisor.plist")),
+            patch.object(MODULE, "_launchctl", side_effect=[0, 5]),
+            patch.object(MODULE, "_service_is_loaded", return_value=False),
+            patch.object(MODULE, "build_parser") as parser,
+        ):
+            parser.return_value.parse_args.return_value = SimpleNamespace(
+                action="install", destination=Path("/tmp/supervisor.plist")
+            )
+            self.assertEqual(MODULE.main(), 5)
+
     def test_supervisor_reconciles_before_scanning_retryable_runs(self) -> None:
         supervisor_path = Path(__file__).resolve().parents[2] / "tools" / "execution_supervisor.py"
         spec = importlib.util.spec_from_file_location("execution_supervisor_for_test", supervisor_path)
@@ -48,6 +76,32 @@ class ExecutionSupervisorPackagingTests(unittest.TestCase):
             self.assertEqual(supervisor.supervise_once(), 0)
 
         reconcile.assert_called_once_with()
+
+    def test_supervisor_launches_a_scheduled_unowned_initial_attempt(self) -> None:
+        supervisor_path = Path(__file__).resolve().parents[2] / "tools" / "execution_supervisor.py"
+        spec = importlib.util.spec_from_file_location("execution_supervisor_scheduled_test", supervisor_path)
+        assert spec is not None and spec.loader is not None
+        supervisor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(supervisor)
+        scheduled = SimpleNamespace(
+            run_id="run-1", project_name="demo", status="QUEUED", launch_state="SCHEDULED"
+        )
+
+        with (
+            patch.object(supervisor.os, "waitpid", side_effect=ChildProcessError),
+            patch.object(supervisor, "reconcile_implementation_runs"),
+            patch.object(
+                supervisor.WorkflowController,
+                "reconcile_managed_implementation_terminals",
+                return_value=0,
+            ),
+            patch.object(supervisor, "list_implementation_runs", return_value=[scheduled]),
+            patch.object(supervisor, "launch_scheduled_implementation", return_value=scheduled) as launch,
+            patch.object(supervisor, "_record_event"),
+        ):
+            self.assertEqual(supervisor.supervise_once(), 1)
+
+        launch.assert_called_once_with("run-1")
 
 
 if __name__ == "__main__":

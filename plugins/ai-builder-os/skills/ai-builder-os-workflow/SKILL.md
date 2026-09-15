@@ -79,6 +79,15 @@ Use one main agent by default. Delegate only independent work where specialist c
 6. Call `record_implementation_evidence` exactly once with the run ID, lease token, summary, changed files, tests, and terminal status.
    When only part of an active requirement is complete, include explicit linked `completed_task_numbers` plus the exact requirement and task source hashes. Add a typed blocking boundary and reason when remaining work is blocked. Never infer completed tasks from summary prose.
 
+If an interrupted active implementation lease has lost its private token, prefer
+`recover_implementation_lease` and its native confirmation. When that native
+elicitation is cancelled, invisible, timed out, malformed, unsupported, or
+unavailable, display the exact Markdown returned in `chat_fallback`. Only after
+the Product Director unambiguously approves that displayed run and full seal,
+call `decide_implementation_lease_recovery_chat_fallback` with the exact seal.
+Never approve an unrendered, stale, mismatched, expired, or already-decided
+recovery, and never place either lease token in chat or durable state.
+
 ## Use API mode only by explicit request
 
 Call `start_agent_workflow`, `list_agent_approvals`, or `resolve_agent_approval` only when the user explicitly asks for the OpenAI Agents SDK/API-backed backend. State that this consumes OpenAI API project tokens before starting it. The start and resume tools elicit separate native human authorization and fail closed without it. An SDK approval authorizes only the displayed run, approval, decision, and sealed arguments.

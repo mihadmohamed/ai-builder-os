@@ -15,7 +15,9 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from executor_continuity import WAITING_FOR_EXECUTOR, eligibility_due, safe_error  # noqa: E402
+from control_plane.service import WorkflowController  # noqa: E402
 from workspace import (  # noqa: E402
+    launch_scheduled_implementation,
     list_implementation_runs,
     reconcile_implementation_runs,
     retry_waiting_implementation,
@@ -75,10 +77,27 @@ def supervise_once() -> int:
             break
         if child_pid <= 0:
             break
+    controller = WorkflowController()
+    project_names = {run.project_name for run in list_implementation_runs()}
+    for project_name in project_names:
+        try:
+            controller.reconcile_managed_implementation_terminals(project_name)
+        except Exception as exc:
+            _record_event("terminal_reconciliation_failed", detail=str(exc))
     reconcile_implementation_runs()
     now = datetime.now(timezone.utc)
     resumed = 0
     for run in list_implementation_runs():
+        if run.status == "QUEUED" and run.launch_state == "SCHEDULED":
+            try:
+                updated = launch_scheduled_implementation(run.run_id)
+            except Exception as exc:
+                _record_event("supervisor_launch_failed", run_id=run.run_id, detail=str(exc))
+                continue
+            if updated.status in {"QUEUED", "RUNNING"}:
+                resumed += 1
+                _record_event("initial_worker_launched", run_id=run.run_id)
+            continue
         if run.status != WAITING_FOR_EXECUTOR or not eligibility_due(run.retry_after, now=now):
             continue
         try:

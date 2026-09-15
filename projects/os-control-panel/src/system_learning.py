@@ -28,6 +28,7 @@ FAST_MINIMUM_SAMPLES = 5
 SLOW_MINIMUM_SAMPLES = 20
 SAFE_CODE_PREFIXES = ("projects/os-control-panel/src/", "agent/roles/", ".codex/agents/")
 CAPABILITY_VERSION = "2026-08-23.r108.v1"
+PM_TASK_PLAN_CAPABILITY_VERSION = "2026-09-08.r116.candidate-v1"
 QUALITY_EVAL_VERSION = "2026-08-23.quality-eval.v1"
 PM_QUALITY_COMPATIBILITY_VERSION = "2026-08-23.pm-operational-quality.v1"
 BASELINE_METRIC_SEMANTICS_VERSION = "2026-08-23.efficiency-baseline.v2"
@@ -559,14 +560,15 @@ def _default_capability_descriptors() -> list[CapabilityDescriptor]:
         for role in roles
     ]
     for mode in PM_CAPABILITY_MODES:
+        capability_version = PM_TASK_PLAN_CAPABILITY_VERSION if mode == "task_plan" else CAPABILITY_VERSION
         descriptors.append(CapabilityDescriptor(
             capability_id=f"pm.{mode}",
-            capability_version=CAPABILITY_VERSION,
+            capability_version=capability_version,
             role="PM",
             workflow_mode=mode,
             telemetry_contract_version=SCHEMA_VERSION,
             quality_eval_profile=f"{QUALITY_EVAL_VERSION}.pm.{mode}",
-            change_marker=CAPABILITY_VERSION,
+            change_marker=capability_version,
         ))
     return descriptors
 
@@ -990,7 +992,8 @@ class OptimisationExperiment(LearningModel):
     hypothesis: str
     intervention: str
     baseline_run_ids: list[str] = Field(min_length=1)
-    candidate_run_ids: list[str] = Field(min_length=1)
+    candidate_run_ids: list[str] = Field(default_factory=list)
+    candidate_observation_ids: list[str] = Field(default_factory=list)
     expected_effect: str
     success_threshold: float = Field(gt=0)
     maximum_quality_regression: float = Field(default=0.0, ge=0)
@@ -1004,6 +1007,17 @@ class OptimisationExperiment(LearningModel):
     decision_reasons: list[str] = Field(default_factory=list)
     created_at: str
     monitoring_baseline_id: str = ""
+
+    @model_validator(mode="after")
+    def validate_evidence_identity(self) -> "OptimisationExperiment":
+        if not self.candidate_run_ids and not self.candidate_observation_ids:
+            raise ValueError("Experiment requires candidate run or observation evidence")
+        for name in ("baseline_run_ids", "candidate_run_ids", "candidate_observation_ids"):
+            values = [str(item).strip() for item in getattr(self, name)]
+            if any(not item for item in values) or len(values) != len(set(values)):
+                raise ValueError(f"{name} must contain unique non-empty identities")
+            setattr(self, name, values)
+        return self
 
 
 class SystemLearning(LearningModel):

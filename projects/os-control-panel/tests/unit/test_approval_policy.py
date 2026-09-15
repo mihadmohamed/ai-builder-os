@@ -20,6 +20,7 @@ class ApprovalPolicyTests(unittest.TestCase):
 
     def test_every_registered_action_has_one_stable_risk(self) -> None:
         expected = {
+            "register_managed_implementation_handoff": ApprovalRisk.REVERSIBLE_COORDINATION,
             "list_projects": ApprovalRisk.READ_ONLY,
             "inspect_project": ApprovalRisk.READ_ONLY,
             "get_next_action": ApprovalRisk.READ_ONLY,
@@ -44,6 +45,7 @@ class ApprovalPolicyTests(unittest.TestCase):
             "preflight_pm_proposal": ApprovalRisk.READ_ONLY,
             "describe_pm_proposal_action": ApprovalRisk.READ_ONLY,
             "render_pm_proposal_chat_fallback": ApprovalRisk.READ_ONLY,
+            "render_implementation_lease_recovery_chat_fallback": ApprovalRisk.REVERSIBLE_COORDINATION,
             "list_codex_work_requests": ApprovalRisk.READ_ONLY,
             "read_product_history": ApprovalRisk.READ_ONLY,
             "list_agent_approvals": ApprovalRisk.READ_ONLY,
@@ -62,6 +64,8 @@ class ApprovalPolicyTests(unittest.TestCase):
             "advance_autonomous_workflow": ApprovalRisk.REVERSIBLE_COORDINATION,
             "claim_implementation": ApprovalRisk.REVERSIBLE_COORDINATION,
             "record_implementation_evidence": ApprovalRisk.REVERSIBLE_COORDINATION,
+            "recover_implementation_lease": ApprovalRisk.REVERSIBLE_COORDINATION,
+            "decide_implementation_lease_recovery_chat_fallback": ApprovalRisk.REVERSIBLE_COORDINATION,
             "approve_pm_proposal": ApprovalRisk.CANONICAL_PRODUCT_CHANGE,
             "reject_pm_proposal": ApprovalRisk.CANONICAL_PRODUCT_CHANGE,
             "decide_pm_proposal": ApprovalRisk.CANONICAL_PRODUCT_CHANGE,

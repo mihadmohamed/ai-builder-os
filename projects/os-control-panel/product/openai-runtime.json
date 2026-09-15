@@ -1695,8 +1695,51 @@
       "rationale": "No model-driven behavior is implied by the current requirement.",
       "confidence": "high",
       "review_reasons": [],
-      "requirement_fingerprint": "36f6fce2ee8c43d7",
-      "updated_at": "2026-08-23T21:14:57.098012+00:00",
+      "requirement_fingerprint": "acba6a2709eb6c6b",
+      "updated_at": "2026-09-08T08:34:14.493638+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R121": {
+      "requirement_id": "R121",
+      "required": true,
+      "surface": "agents_sdk",
+      "capabilities": [
+        "agent_handoffs",
+        "tracing"
+      ],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using agent_handoffs, tracing; agents_sdk is the smallest suitable OpenAI surface.",
+      "confidence": "high",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential.",
+        "May process sensitive or personal data; confirm privacy and retention controls."
+      ],
+      "requirement_fingerprint": "7530d2633670e70e",
+      "updated_at": "2026-09-09T08:14:34.648283+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R122": {
+      "requirement_id": "R122",
+      "required": true,
+      "surface": "agents_sdk",
+      "capabilities": [
+        "structured_output",
+        "agent_handoffs",
+        "tracing"
+      ],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using structured_output, agent_handoffs, tracing; agents_sdk is the smallest suitable OpenAI surface.",
+      "confidence": "medium",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential.",
+        "May process sensitive or personal data; confirm privacy and retention controls."
+      ],
+      "requirement_fingerprint": "274b4c70c9335c90",
+      "updated_at": "2026-09-09T08:38:48.628436+00:00",
       "source": "automatic_requirement_inference"
     },
     "R117": {
@@ -1726,7 +1769,7 @@
       "confidence": "high",
       "review_reasons": [],
       "requirement_fingerprint": "238966ba89687d7d",
-      "updated_at": "2026-09-08T06:28:16.215383+00:00",
+      "updated_at": "2026-09-08T06:58:25.434544+00:00",
       "source": "automatic_requirement_inference"
     },
     "R3": {
@@ -1743,7 +1786,7 @@
         "Introduces an external model dependency and API credential."
       ],
       "requirement_fingerprint": "d2329addec809633",
-      "updated_at": "2026-09-08T06:28:16.215429+00:00",
+      "updated_at": "2026-09-08T06:58:25.434584+00:00",
       "source": "automatic_requirement_inference"
     },
     "R2": {
@@ -1756,7 +1799,7 @@
       "confidence": "high",
       "review_reasons": [],
       "requirement_fingerprint": "95d4fd70470d1c03",
-      "updated_at": "2026-09-08T06:28:16.215441+00:00",
+      "updated_at": "2026-09-08T06:58:25.434595+00:00",
       "source": "automatic_requirement_inference"
     },
     "R82": {
@@ -1773,7 +1816,7 @@
         "Introduces an external model dependency and API credential."
       ],
       "requirement_fingerprint": "c5dbbf2296202ae2",
-      "updated_at": "2026-09-08T06:28:16.215504+00:00",
+      "updated_at": "2026-09-08T06:58:25.434679+00:00",
       "source": "automatic_requirement_inference"
     },
     "R74": {
@@ -1790,7 +1833,27 @@
         "Introduces an external model dependency and API credential."
       ],
       "requirement_fingerprint": "4fe31e9a4d4bf35f",
-      "updated_at": "2026-09-08T06:28:16.215715+00:00",
+      "updated_at": "2026-09-08T06:58:25.434887+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R124": {
+      "requirement_id": "R124",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [
+        "structured_output"
+      ],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using structured_output; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "medium",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential.",
+        "May perform consequential write actions; require explicit authorization boundaries."
+      ],
+      "requirement_fingerprint": "e2599c87f148d66f",
+      "updated_at": "2026-09-12T16:14:52.881016+00:00",
       "source": "automatic_requirement_inference"
     }
   }
