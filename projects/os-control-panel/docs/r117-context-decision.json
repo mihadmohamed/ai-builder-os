@@ -1,0 +1,262 @@
+{
+  "schema_version": "2026-10-03.r117-context-decision.v3",
+  "requirement_id": "R117",
+  "decision": "MORE_EVIDENCE_REQUIRED",
+  "authority": "non_canonical_privacy_safe_evidence",
+  "recorded_at": "2026-10-03T00:50:42Z",
+  "summary": "Retained R116 evidence does not yet support any additional context architecture. The approved candidate reduced attributable PM/task_plan evidence-packet bytes and retained exact lineage, but only one compatible post-change task-plan run is available against a five-run minimum. No representative latency comparison or attributable model, token, cost, retry, prompt-composition, or expansion-failure evidence exists.",
+  "lineage": {
+    "signal_id": "signal-780f8b616aa2dd7e4beb",
+    "diagnosis_id": "diagnosis-r116-taskplan-latency-v1",
+    "experiment_id": "experiment-r116-taskplan-target-aware-v1",
+    "learning_id": "learning-r116-taskplan-target-aware-inconclusive-v1",
+    "candidate_observation_id": "context-mcp-2bc6d89043a3effca8024582",
+    "evidence_namespace": "operational",
+    "capability_id": "pm.task_plan",
+    "authorization": "bc89d113-70f3-4f78-832f-fab821e61a40:2",
+    "r117_authorization": "482a4c5a-cec0-42e7-9768-948735d8ae70:1"
+  },
+  "source_snapshot": {
+    "r116_requirement_semantics_sha256": "2199f5c88f1d7cdf1dda9b8f188929913f93dfcb4107cd23e830864f9635f28e",
+    "r117_requirement_semantics_sha256": "e556dd4d59650320071ca0f7a9ce19196d859dc3bb39941130e385df9e6d0b0c",
+    "r116_task_semantics_sha256": "06fa30f7335ebee4ef0ebbcf6afbead415561ecac8c2e75ad7482cb4b90b1feb",
+    "r117_task_semantics_sha256": "86a97aa273e03d8043ebcd90ee49f2459464380c6d4cbaa503da97ee47be63b5",
+    "baseline_embedded_evidence_sha256": "80d298293f0c3733670f4fcbbbdd30e563babc8160029ee6616e0958c2053ec5",
+    "candidate_embedded_evidence_sha256": "5df1f0fce94203fc1dacce36671cf41e9c4d5b49ffc53e54821cd777d8709396",
+    "history_prefix": {
+      "cutoff_event_id": "06fff72e-8907-4903-b3d9-4f54eb019cda",
+      "cutoff_event_type": "implementation_claimed",
+      "cutoff_recorded_at": "2026-10-02T19:45:49.970760+00:00",
+      "line_count": 741,
+      "sha256": "f904a108810dba03bdd8db2f1b7a4832517aad510abd9172697b8dd72f89995c"
+    },
+    "runtime_runs_sha256": "8b6788f54b88cfa6b5cc1833cbe92d005739cde3ea71277a5c40e976b8b8fd61",
+    "runtime_experiments_sha256": "1d4b1d2ff6d9d09f401a24a91b907f92640f50ad9951c72385815b7216d4e678",
+    "runtime_learnings_sha256": "d08a4518a3a3efa18773969ba0f5a6358c66732dbfe5c5f4a2afd6d11c2fd6e8",
+    "runtime_diagnoses_sha256": "ebdd1cb8a4f3b2ec5975d325bd55527e7a10f4fd7fc0fd30ca30aaca399b8fc4",
+    "pm_evidence_sha256": "ab44e754bcccc27e3e49f479eecaf5bc75c302bfe633f57c611ea4477ed56986",
+    "pm_contract_sha256": "bdde48b39f9ef5c443a6ad39f0c3c57203a3131221898542a7a63bc90389fb1c",
+    "system_learning_sha256": "696b36b4cd0e3fe0a570fe22f1db49bc1b6828f350b2f75c51b6fad610f26c89"
+  },
+  "baseline": {
+    "window_role": "R116 experiment Baseline A; this is the later five-run comparison window from the originating detector, not its earlier detector-baseline window.",
+    "capability_version": "2026-08-23.r108.v1",
+    "run_ids": [
+      "codex-run-c06148b32d6c400c9464",
+      "codex-run-10c1ddcd2881dbc280cb",
+      "codex-run-4a7723f0066cfc8248d5",
+      "codex-run-4bcac7dbca39ffe903e3",
+      "codex-run-0a281b97102141c4e380"
+    ],
+    "quality_artifact_ids": [
+      "e961aa05-0373-45bf-8b48-217cbad2dd6a",
+      "933f2c5c-0417-47c3-9b51-891a4dd7a5ea",
+      "0db992ed-52b3-4556-9ab7-dc4007d15639",
+      "ed975ef1-f3df-4d46-98db-dcb2ce432c37",
+      "e173cfe8-d4c3-484f-be0e-19a160ce768d"
+    ],
+    "run_observations": [
+      {
+        "run_id": "codex-run-c06148b32d6c400c9464",
+        "outcome": "success",
+        "active_execution_seconds": 57.217873,
+        "quality_score": 1.0,
+        "guardrail_passed": true,
+        "quality_artifact_id": "e961aa05-0373-45bf-8b48-217cbad2dd6a",
+        "quality_artifact_sha256": "645de132dd102b3bc46b6d71cc9796b6254a8826ab1ddda4e1e88344d097d6ee",
+        "quality_input_sha256": "3ede430e13b2dbff64ab4e2c156e830ca3a12a29bb9bf162dc627205c6cbbeea"
+      },
+      {
+        "run_id": "codex-run-10c1ddcd2881dbc280cb",
+        "outcome": "success",
+        "active_execution_seconds": 119.485856,
+        "quality_score": 1.0,
+        "guardrail_passed": true,
+        "quality_artifact_id": "933f2c5c-0417-47c3-9b51-891a4dd7a5ea",
+        "quality_artifact_sha256": "8ce2809a37276beb29c3100031eb22582b88d16ef376ca1d9b845b31e695100a",
+        "quality_input_sha256": "6e95cdce1d165d673b9f1e7cd0ca248c41a7073e9608b60a5e16e7e0e3f19f2f"
+      },
+      {
+        "run_id": "codex-run-4a7723f0066cfc8248d5",
+        "outcome": "success",
+        "active_execution_seconds": 86.19461,
+        "quality_score": 1.0,
+        "guardrail_passed": true,
+        "quality_artifact_id": "0db992ed-52b3-4556-9ab7-dc4007d15639",
+        "quality_artifact_sha256": "3b391ac0e2dbd4c103940f77a9711b61861726f63941695035988068c1d127c0",
+        "quality_input_sha256": "38df32a0bb2e9059947a637ef9f2d4dd384d6b7680f839d0e8898fbbd5f0f72f"
+      },
+      {
+        "run_id": "codex-run-4bcac7dbca39ffe903e3",
+        "outcome": "success",
+        "active_execution_seconds": 399.789194,
+        "quality_score": 1.0,
+        "guardrail_passed": true,
+        "quality_artifact_id": "ed975ef1-f3df-4d46-98db-dcb2ce432c37",
+        "quality_artifact_sha256": "34d34d8b091f6e9ccda9510c98906368bd6ef4a3eea1219df66f8fe966e826e5",
+        "quality_input_sha256": "59869c92491ba05085bba28649a8d272821817f73284232963894449a6ea999d"
+      },
+      {
+        "run_id": "codex-run-0a281b97102141c4e380",
+        "outcome": "success",
+        "active_execution_seconds": 71.948366,
+        "quality_score": 1.0,
+        "guardrail_passed": true,
+        "quality_artifact_id": "e173cfe8-d4c3-484f-be0e-19a160ce768d",
+        "quality_artifact_sha256": "814b4dffc728e6b18130740911e2640893e35e7912b21818cb6344dd9b882b6c",
+        "quality_input_sha256": "2dfd99af64c14276324aa0d5065cb0f874b7f96e7224b73d57add873636acfcc"
+      }
+    ],
+    "median_active_execution_seconds": 86.19461,
+    "quality_score": 1.0,
+    "guardrail_pass_rate": 1.0
+  },
+  "candidate": {
+    "workflow_identity": {
+      "project": "os-control-panel",
+      "role": "PM",
+      "workflow_mode": "task_plan",
+      "capability_id": "pm.task_plan"
+    },
+    "selection_policy": "target-aware-newest-first.v1",
+    "capability_version": "2026-09-08.r116.candidate-v1",
+    "observation_content_sha256": "b79f71c5e1847f8e03ef97d6ef4f55f7bd2839708c21c6041eb2f6778314d7ce",
+    "payload_bytes": 9225,
+    "baseline_payload_bytes": 24468,
+    "payload_reduction_fraction": 0.622977,
+    "history_bytes": 5659,
+    "baseline_history_bytes": 22212,
+    "history_reduction_fraction": 0.745228,
+    "history_references": 12,
+    "baseline_history_references": 50,
+    "exact_target_lineage_present": true,
+    "compatible_run_ids": [
+      "codex-run-be2d5bd91852f0ca3763"
+    ],
+    "r116_immutable_experiment_candidate_run_ids": [],
+    "r117_later_compatible_run_ids": [
+      "codex-run-be2d5bd91852f0ca3763"
+    ],
+    "compatible_run_count": 1,
+    "required_run_count": 5,
+    "required_payload_reduction_fraction": 0.5,
+    "required_latency_improvement_fraction": 0.2,
+    "maximum_candidate_median_active_execution_seconds": 68.955688,
+    "observed_active_execution_seconds": [
+      404.395343
+    ],
+    "run_observations": [
+      {
+        "run_id": "codex-run-be2d5bd91852f0ca3763",
+        "capability_version": "2026-09-08.r116.candidate-v1",
+        "outcome": "success",
+        "active_execution_seconds": 404.395343,
+        "quality_score": 1.0,
+        "guardrail_passed": true,
+        "quality_artifact_id": "8b49b5ad-e7d4-4f53-9c82-a671e050ddbf",
+        "quality_artifact_sha256": "e0454fb7b5845e8a0e8cb6503fcca5e202f1c6904086deab799cecb414095b80",
+        "quality_input_sha256": "ab625ab157288b1334d98d79c0a04a94b40c60e66bf9701d33a876498b982db3"
+      }
+    ],
+    "quality_artifact_ids": [
+      "8b49b5ad-e7d4-4f53-9c82-a671e050ddbf"
+    ],
+    "quality_artifact_sha256": "e0454fb7b5845e8a0e8cb6503fcca5e202f1c6904086deab799cecb414095b80",
+    "quality_input_sha256": "ab625ab157288b1334d98d79c0a04a94b40c60e66bf9701d33a876498b982db3",
+    "quality_score": 1.0,
+    "guardrail_pass_rate": 1.0,
+    "unavailable_comparisons": [
+      "representative_latency",
+      "model_calls",
+      "token_usage",
+      "cost",
+      "retry_rate",
+      "prompt_composition",
+      "expansion_failures"
+    ]
+  },
+  "sufficiency_thresholds": {
+    "quality_non_regression": {
+      "threshold": "Five compatible candidate runs must each retain deterministic quality 1.0.",
+      "status": "NOT_MET",
+      "reason": "The one compatible run scored 1.0, but the representative five-run window is incomplete."
+    },
+    "guardrails": {
+      "threshold": "Five compatible candidate runs must each retain guardrail pass rate 1.0 and exact authorization lineage.",
+      "status": "NOT_MET",
+      "reason": "The observed run passes and lineage is present, but four compatible runs are missing."
+    },
+    "attribution_confidence": {
+      "threshold": "The measured effect must be attributable to one compatible capability and distinguishable from task complexity.",
+      "status": "NOT_MET",
+      "reason": "Packet bytes are attributable; latency causality remains confounded and provider telemetry is unavailable."
+    },
+    "representative_scope": {
+      "threshold": "At least five compatible operational PM/task_plan candidate runs.",
+      "status": "NOT_MET",
+      "reason": "One compatible run is retained."
+    },
+    "measurable_benefit": {
+      "threshold": "At least 50% lower attributable packet bytes plus a five-run candidate median active-execution latency no greater than 68.955688 seconds (20% below the 86.19461-second baseline median).",
+      "status": "NOT_MET",
+      "reason": "The byte threshold passed; the required representative latency comparison is unavailable."
+    }
+  },
+  "component_comparison": {
+    "context_packet_compiler": {
+      "selected": false,
+      "reason": "The evidence supports only the existing PM/task_plan selector and does not justify a generalized compiler."
+    },
+    "targeted_expansion_tools": {
+      "selected": false,
+      "reason": "No measured expansion failure or unreachable required context exists; canonical source reads remain available."
+    },
+    "cumulative_context_budget": {
+      "selected": false,
+      "reason": "One packet-byte observation is not cumulative context or token telemetry and cannot justify a budget."
+    },
+    "modular_prompt_compiler": {
+      "selected": false,
+      "reason": "Prompt composition and prompt-quality evidence are unavailable."
+    }
+  },
+  "preservation": {
+    "context_behavior_changed": false,
+    "capability_marker_changed": false,
+    "application_ui_changed": false,
+    "canonical_expansion_path": "Existing bounded canonical source reads remain available.",
+    "fail_closed_rule": "Missing or stale hashes, fewer than five compatible runs, mixed capability identity, absent lineage, unavailable comparison latency, or any quality or guardrail regression preserves MORE_EVIDENCE_REQUIRED and selects no component."
+  },
+  "openai_runtime": {
+    "recorded_inference": "responses_api",
+    "used_for_r117": false,
+    "model_behavior_change": false,
+    "tool_behavior_change": false,
+    "credentials_required": false,
+    "cost_change": false,
+    "latency_change": false,
+    "reliability_change": false,
+    "reason": "The evidence-backed no-change outcome is deterministic and requires no OpenAI runtime invocation."
+  },
+  "specialist_findings": {
+    "os_learning": {
+      "outcome": "UNAVAILABLE",
+      "finding": "The delegated read-only review ended before producing findings because the specialist's Codex usage limit was reached. No specialist conclusion is attributed."
+    },
+    "architecture": {
+      "outcome": "UNAVAILABLE",
+      "finding": "The delegated read-only review ended before producing findings because the specialist's Codex usage limit was reached. No specialist conclusion is attributed."
+    },
+    "ui_design": {
+      "outcome": "NOT_REQUESTED",
+      "finding": "The deterministic scope assessment found no user-facing surface, route, hierarchy, state, responsive behavior, or accessibility behavior change, so the rendered mockup gate is not applicable."
+    }
+  },
+  "future_evidence_needed": [
+    "Four additional naturally occurring, complexity-comparable or stratified operational PM/task_plan candidate runs under capability 2026-09-08.r116.candidate-v1.",
+    "Five-run success, deterministic quality, and guardrail pass rates of 1.0.",
+    "A compatible median active-execution latency comparison meeting the approved 20% improvement threshold.",
+    "Any future component-specific evidence must demonstrate its own bounded failure or opportunity; R116 packet reduction cannot be generalized."
+  ],
+  "residual_uncertainty": "The single post-change run is successful and quality-controlled but has 404.395343 seconds of active execution. Task complexity is not normalized, so it neither proves benefit nor proves regression. Host-managed model and token telemetry remains unavailable."
+}

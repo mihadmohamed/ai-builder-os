@@ -992,14 +992,26 @@ None."""
         self.assertIn("Detected signals: 0", report.comparison_status["pm.task_plan"])
         self.assertEqual(store.signals(), [])
 
-    def test_r116_capability_marker_changes_only_pm_task_plan(self) -> None:
+    def test_r126_capability_marker_changes_only_pm_task_plan(self) -> None:
         task_plan = resolve_runtime_capability("PM", "task_plan")
         requirement_draft = resolve_runtime_capability("PM", "requirement_draft")
         architect = resolve_runtime_capability("Architect", "default")
-        self.assertEqual(task_plan.capability_version, "2026-09-08.r116.candidate-v1")
+        self.assertEqual(task_plan.capability_version, "2026-10-10.r126.candidate-v2")
         self.assertEqual(task_plan.change_marker, task_plan.capability_version)
         self.assertEqual(requirement_draft.capability_version, "2026-08-23.r108.v1")
         self.assertEqual(architect.capability_version, "2026-08-23.r108.v1")
+
+    def test_r116_v1_and_r126_v2_task_plan_runs_cannot_share_a_baseline(self) -> None:
+        legacy = self.make_run(1).model_copy(update={
+            "capability_version": "2026-09-08.r116.candidate-v1",
+            "change_marker": "2026-09-08.r116.candidate-v1",
+        })
+        current = self.make_run(2).model_copy(update={
+            "capability_version": "2026-10-10.r126.candidate-v2",
+            "change_marker": "2026-10-10.r126.candidate-v2",
+        })
+        with self.assertRaisesRegex(ValueError, "separate baseline windows"):
+            build_workflow_baseline([legacy, current], role="PM", workflow_mode="task_plan")
 
     def test_quality_compatibility_change_requires_separate_baseline(self) -> None:
         artifact = self.codex_quality_artifacts(1)[1]

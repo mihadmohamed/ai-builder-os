@@ -1,0 +1,10 @@
+{
+  "source_requirement_id": "R138",
+  "source_run_id": "e61eab75-e065-429e-9f9d-99ddd75b60e5",
+  "exception_class": "TypeError",
+  "unexpected_keyword": "managed_model",
+  "additional_producer_field": "managed_model_selection_reason",
+  "stage": "model_metadata",
+  "expected_safe_code": "WORKER_UPDATE_CONTRACT_INCOMPATIBLE",
+  "historical_reconciliation_code": "WORKER_IDENTITY_UNVERIFIED"
+}

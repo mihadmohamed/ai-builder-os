@@ -38,6 +38,68 @@ def project_mcp_parameters(
 
 
 class CodexBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_verified_reset_resume_cancel_is_unchanged(self) -> None:
+        class Context:
+            async def elicit(self, **_: object) -> object:
+                return mock.Mock(action="cancel", data=None)
+
+        controller = mock.Mock()
+        controller.describe_verified_reset_resume.return_value = {
+            "risk": "reversible_coordination",
+            "project_name": "demo",
+            "action_name": "resume_waiting_implementation_after_verified_reset",
+            "target_type": "managed_implementation_run",
+            "target_id": "run-1",
+            "target_revision": 2,
+            "summary": "Resume exact waiting run.",
+            "actor_boundary": "product-director-human",
+            "idempotency_identity": "verified-reset-resume:demo:run-1",
+            "source_state": {},
+            "sealed_payload_sha256": "c" * 64,
+        }
+        with mock.patch.object(bridge_server, "_controller", return_value=controller):
+            result = await bridge_server.resume_waiting_implementation_after_verified_reset(
+                Context(), "demo", "run-1"
+            )
+
+        self.assertEqual(result["status"], "UNCHANGED")
+        controller.resume_waiting_implementation_after_verified_reset.assert_not_called()
+
+    async def test_verified_reset_resume_passes_exact_native_seal(self) -> None:
+        class Context:
+            async def elicit(self, **_: object) -> object:
+                return mock.Mock(action="accept", data={"decision": "approve"})
+
+        controller = mock.Mock()
+        controller.describe_verified_reset_resume.return_value = {
+            "risk": "reversible_coordination",
+            "project_name": "demo",
+            "action_name": "resume_waiting_implementation_after_verified_reset",
+            "target_type": "managed_implementation_run",
+            "target_id": "run-1",
+            "target_revision": 2,
+            "summary": "Resume exact waiting run.",
+            "actor_boundary": "product-director-human",
+            "idempotency_identity": "verified-reset-resume:demo:run-1",
+            "source_state": {},
+            "sealed_payload_sha256": "d" * 64,
+        }
+        controller.resume_waiting_implementation_after_verified_reset.return_value = {
+            "run_id": "run-1", "status": "RUNNING"
+        }
+        with mock.patch.object(bridge_server, "_controller", return_value=controller):
+            result = await bridge_server.resume_waiting_implementation_after_verified_reset(
+                Context(), "demo", "run-1"
+            )
+
+        self.assertEqual(result["status"], "RUNNING")
+        controller.resume_waiting_implementation_after_verified_reset.assert_called_once_with(
+            "demo",
+            "run-1",
+            expected_seal="d" * 64,
+            actor="product-director-via-codex",
+        )
+
     async def test_native_recovery_failure_returns_rendered_chat_fallback(self) -> None:
         class Context:
             async def elicit(self, **_: object) -> object:
@@ -256,6 +318,9 @@ class CodexBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             {
                 "get_next_action",
+                "inspect_legacy_task_zero",
+                "describe_legacy_task_zero_reconciliation",
+                "reconcile_legacy_task_zero",
                 "get_execution_backends",
                 "get_approval_risk_policy",
                 "create_codex_work_request",
@@ -289,6 +354,11 @@ class CodexBridgeTests(unittest.IsolatedAsyncioTestCase):
         tools = {tool.name: tool for tool in listed.tools}
         self.assertTrue(tools["inspect_project"].annotations.readOnlyHint)
         self.assertFalse(tools["inspect_project"].annotations.openWorldHint)
+        self.assertTrue(tools["inspect_legacy_task_zero"].annotations.readOnlyHint)
+        self.assertTrue(tools["describe_legacy_task_zero_reconciliation"].annotations.readOnlyHint)
+        self.assertTrue(tools["reconcile_legacy_task_zero"].annotations.destructiveHint)
+        self.assertTrue(tools["reconcile_legacy_task_zero"].annotations.idempotentHint)
+        self.assertFalse(tools["reconcile_legacy_task_zero"].annotations.openWorldHint)
         self.assertFalse(tools["submit_pm_proposal"].annotations.readOnlyHint)
         self.assertFalse(tools["submit_pm_proposal"].annotations.destructiveHint)
         self.assertTrue(tools["decide_pm_proposal"].annotations.destructiveHint)

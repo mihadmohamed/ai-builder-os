@@ -14,6 +14,7 @@ import control_plane.storage as storage
 import control_plane.service as service_module
 import workspace
 from control_plane import WorkflowController
+from executor_continuity import CodexAvailability, RateLimitWindow, WAITING_FOR_EXECUTOR
 from pm_contract import PMDecisionEnvelope, PMRequirementChange, PMTaskChange, PMWorkRequestPayload
 from workspace import (
     RequirementDocument,
@@ -205,6 +206,58 @@ class ControlPlaneTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "confirmation is stale"):
                 controller.recover_implementation_lease("demo", original.run_id, expected_seal="wrong", actor="product-director")
         self.assertEqual(controller.record_implementation_evidence("demo", original.run_id, original.lease_token, summary="valid", files_changed=[], tests=[])["status"], "COMPLETED")
+
+    def test_known_defect_inspection_rejects_a_completed_product_outcome(self) -> None:
+        controller = WorkflowController()
+        storage.append_history("demo", {"event_id": "claim", "event_type": "implementation_claimed", "run_id": "run-code2", "requirement_id": "R1"})
+        storage.append_history("demo", {"event_id": "evidence", "event_type": "implementation_evidence_recorded", "run_id": "run-code2", "requirement_id": "R1", "status": "FAILED", "summary": "Codex exited with code 2.", "files_changed": [], "tests": [], "completed_task_numbers": []})
+        storage.atomic_write_json(storage.control_data_dir("demo") / "interactive_runs.json", [{"run_id": "run-code2", "requirement": {"id": "R1"}, "tasks": []}])
+        document = RequirementDocument("", (RequirementRecord("R1", "Done", "DONE", "HIGH", "S", ""),), (), "")
+
+        with patch("workspace.load_requirement_document", return_value=document):
+            inspection = controller.inspect_known_defect_recovery("demo", "run-code2")
+
+        self.assertFalse(inspection["eligible"])
+        self.assertEqual(inspection["reason_code"], "COMPLETED_PRODUCT_OUTCOME")
+
+    def test_known_defect_recovery_is_authorized_idempotent_and_uses_normal_queue(self) -> None:
+        controller = WorkflowController()
+        storage.append_history("demo", {"event_id": "claim", "event_type": "implementation_claimed", "run_id": "run-code2", "requirement_id": "R1"})
+        storage.append_history("demo", {"event_id": "evidence", "event_type": "implementation_evidence_recorded", "run_id": "run-code2", "requirement_id": "R1", "status": "FAILED", "summary": "Codex exited with code 2.", "files_changed": [], "tests": [], "completed_task_numbers": []})
+        storage.atomic_write_json(storage.control_data_dir("demo") / "interactive_runs.json", [{"run_id": "run-code2", "requirement": {"id": "R1"}, "tasks": [{"number": 1, "requirements": ["R1"]}]}])
+        document = RequirementDocument("", (RequirementRecord("R1", "Active", "IN_PROGRESS", "HIGH", "S", ""),), (), "")
+        task = SimpleNamespace(number=1, requirements=("R1",), status="TODO")
+
+        with (
+            patch("workspace.load_requirement_document", return_value=document),
+            patch("workspace.load_task_document", return_value=SimpleNamespace(tasks=(task,))),
+        ):
+            descriptor = controller.describe_known_defect_recovery("demo", "run-code2")
+            storage.append_history("demo", {"event_id": "approval", "event_type": "known_defect_recovery_authorized", "actor": "product-director", "run_id": "run-code2", "policy_version": "r125-code2-v1", "sealed_payload_sha256": descriptor["sealed_payload_sha256"]})
+            first = controller.recover_known_defect("demo", "run-code2", authorization_event_id="approval", expected_seal=descriptor["sealed_payload_sha256"], actor="product-director")
+            second = controller.recover_known_defect("demo", "run-code2", authorization_event_id="approval", expected_seal=descriptor["sealed_payload_sha256"], actor="product-director")
+
+        self.assertEqual(first.request_id, second.request_id)
+        self.assertEqual(first.status, "READY_FOR_CODEX")
+        self.assertEqual(controller.history("demo")[-1]["event_type"], "implementation_known_defect_superseded")
+
+    def test_known_defect_recovery_rejects_free_form_or_forged_authority(self) -> None:
+        controller = WorkflowController()
+        storage.append_history("demo", {"event_id": "claim", "event_type": "implementation_claimed", "run_id": "run-code2", "requirement_id": "R1"})
+        storage.append_history("demo", {"event_id": "evidence", "event_type": "implementation_evidence_recorded", "run_id": "run-code2", "requirement_id": "R1", "status": "FAILED", "summary": "Codex exited with code 2.", "files_changed": [], "tests": [], "completed_task_numbers": []})
+        storage.atomic_write_json(storage.control_data_dir("demo") / "interactive_runs.json", [{"run_id": "run-code2", "requirement": {"id": "R1"}, "tasks": []}])
+        document = RequirementDocument("", (RequirementRecord("R1", "Active", "IN_PROGRESS", "HIGH", "S", ""),), (), "")
+        task = SimpleNamespace(number=1, requirements=("R1",), status="TODO")
+        with (
+            patch("workspace.load_requirement_document", return_value=document),
+            patch("workspace.load_task_document", return_value=SimpleNamespace(tasks=(task,))),
+        ):
+            descriptor = controller.describe_known_defect_recovery("demo", "run-code2")
+            storage.append_history("demo", {"event_id": "forged", "event_type": "intent_recorded", "actor": "codex", "intent": "Approve exact recovery of run-code2"})
+            with self.assertRaisesRegex(ValueError, "exact Product Director authorization"):
+                controller.recover_known_defect("demo", "run-code2", authorization_event_id="forged", expected_seal=descriptor["sealed_payload_sha256"], actor="product-director")
+            with self.assertRaisesRegex(ValueError, "stale or mismatched"):
+                controller.recover_known_defect("demo", "run-code2", authorization_event_id="forged", expected_seal="wrong", actor="product-director")
 
     def test_rendered_chat_recovery_is_exact_single_use_and_token_private(self) -> None:
         record = RequirementRecord("R1", "Shared workflow", "NEW", "HIGH", "S", "Implement it")
@@ -669,6 +722,17 @@ class ControlPlaneTests(unittest.TestCase):
         stored_requests = json.loads(request_store.read_text())
         stored_requests[0]["claim_expires_at"] = "2020-01-01T00:00:00+00:00"
         request_store.write_text(json.dumps(stored_requests))
+
+        # Pending proposals are review-order signals, not canonical product
+        # changes. They must not block an already-authorized managed attempt
+        # after the queue claim is renewed following a quota wait.
+        controller.submit_pm_proposal(
+            "demo",
+            self.requirement_update_decision(),
+            actor="pm",
+            source="unit",
+            idempotency_key="pending-proposal-during-managed-resume",
+        )
         prepared = controller.prepare_managed_implementation_attempt(
             "demo", run["run_id"], run["attempt_id"]
         )
@@ -712,6 +776,211 @@ class ControlPlaneTests(unittest.TestCase):
             )
 
         self.assertEqual(workspace.list_implementation_runs("demo"), [])
+
+    def test_expired_interactive_usage_limit_hands_off_to_managed_waiting(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={
+                "task_numbers": [1],
+                "authorization_proposal_id": "proposal-1",
+                "authorization_proposal_revision": 1,
+            },
+            idempotency_key="expired-interactive-usage-limit",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        packet = controller.claim_implementation("demo", "R1", executor="codex")
+        interactive_store = storage.control_data_dir("demo") / "interactive_runs.json"
+        interactive = json.loads(interactive_store.read_text())
+        interactive[0]["expires_at"] = "2026-09-16T20:55:00+00:00"
+        interactive_store.write_text(json.dumps(interactive))
+        availability = CodexAvailability(
+            available=False,
+            primary=RateLimitWindow(
+                "primary", used_percent=100.0, window_minutes=300,
+                resets_at="2026-09-16T23:46:44+00:00", exhausted=True,
+            ),
+            rate_limit_reached=True,
+            observed_at="2026-09-16T20:57:04+00:00",
+        )
+
+        result = controller.reconcile_expired_interactive_unavailability(
+            "demo",
+            availability=availability,
+            now=datetime(2026, 9, 16, 22, 55, 1, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(result["state"], WAITING_FOR_EXECUTOR)
+        direct = json.loads(interactive_store.read_text())[0]
+        self.assertEqual(direct["status"], "REVOKED")
+        self.assertEqual(direct["revocation_reason"], "EXPIRED_INTERACTIVE_EXECUTOR_UNAVAILABLE")
+        self.assertNotIn("lease_verifier", direct)
+        managed = workspace.list_implementation_runs("demo")
+        self.assertEqual(len(managed), 1)
+        self.assertEqual(managed[0].status, WAITING_FOR_EXECUTOR)
+        self.assertEqual(managed[0].controller_run_id, packet.run_id)
+        self.assertEqual(managed[0].queue_request_id, request.request_id)
+        self.assertEqual(managed[0].attempt_id, "")
+        self.assertGreater(
+            datetime.fromisoformat(managed[0].retry_after),
+            datetime(2026, 9, 16, 23, 46, 44, tzinfo=timezone.utc),
+        )
+        stored_request = controller.list_codex_work_requests("demo")[0]
+        self.assertEqual(stored_request.implementation_run_id, managed[0].run_id)
+        self.assertEqual(
+            controller.reconcile_expired_interactive_unavailability(
+                "demo", availability=availability,
+                now=datetime(2026, 9, 16, 22, 56, tzinfo=timezone.utc),
+            )["state"],
+            "NO_EXPIRED_INTERACTIVE_IMPLEMENTATION",
+        )
+        events = [
+            item for item in controller.history("demo")
+            if item.get("event_type") == "expired_interactive_implementation_waiting"
+        ]
+        self.assertEqual(len(events), 1)
+
+    def test_expired_interactive_available_executor_fails_closed(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="expired-interactive-available",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        packet = controller.claim_implementation("demo", "R1", executor="codex")
+        interactive_store = storage.control_data_dir("demo") / "interactive_runs.json"
+        interactive = json.loads(interactive_store.read_text())
+        interactive[0]["expires_at"] = "2026-09-16T20:55:00+00:00"
+        interactive_store.write_text(json.dumps(interactive))
+
+        result = controller.reconcile_expired_interactive_unavailability(
+            "demo",
+            availability=CodexAvailability(
+                available=True, observed_at="2026-09-16T22:55:01+00:00"
+            ),
+            now=datetime(2026, 9, 16, 22, 55, 1, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(result["state"], "EXECUTOR_AVAILABLE_NEEDS_INSPECTION")
+        direct = json.loads(interactive_store.read_text())[0]
+        self.assertEqual(direct["run_id"], packet.run_id)
+        self.assertEqual(direct["status"], "REVOKED")
+        self.assertNotIn("lease_verifier", direct)
+        managed = workspace.list_implementation_runs("demo")
+        self.assertEqual(len(managed), 1)
+        self.assertEqual(managed[0].status, workspace.NEEDS_INSPECTION)
+        self.assertEqual(managed[0].safe_code, "EXECUTOR_AVAILABLE_AFTER_LEASE_EXPIRY")
+        self.assertEqual(managed[0].controller_run_id, packet.run_id)
+        self.assertEqual(result["run_id"], managed[0].run_id)
+
+    def test_expired_interactive_wait_repairs_prepared_crash_window(self) -> None:
+        self.write_canonical_project(
+            tasks=("\n## Task 1: Deliver continuity\n\nType: Feature Task\nStatus: TODO\nRequirement: R1\n\nGoal:\nDeliver it.\n")
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="expired-interactive-crash-repair",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        packet = controller.claim_implementation("demo", "R1", executor="codex")
+        interactive_store = storage.control_data_dir("demo") / "interactive_runs.json"
+        interactive = json.loads(interactive_store.read_text())
+        interactive[0]["expires_at"] = "2026-09-16T20:55:00+00:00"
+        interactive_store.write_text(json.dumps(interactive))
+        availability = CodexAvailability(
+            available=False,
+            primary=RateLimitWindow("primary", used_percent=100.0, resets_at="2026-09-16T20:56:00+00:00", exhausted=True),
+            rate_limit_reached=True, observed_at="2026-09-16T20:55:01+00:00",
+        )
+        waiting = controller.reconcile_expired_interactive_unavailability(
+            "demo", availability=availability,
+            now=datetime(2026, 9, 16, 20, 55, 1, tzinfo=timezone.utc),
+        )
+
+        # Recreate the persisted state at the crash boundary: managed waiting
+        # exists, while the old authority and request finalization are stale.
+        interactive = json.loads(interactive_store.read_text())
+        interactive[0].update({"status": "CLAIMED", "lease_verifier": "stale", "lease_verifier_salt": "stale"})
+        interactive_store.write_text(json.dumps(interactive))
+        request_store = storage.control_data_dir("demo") / "codex_work_requests.json"
+        requests = json.loads(request_store.read_text())
+        requests[0]["handoff_state"] = "PREPARED_WAITING"
+        request_store.write_text(json.dumps(requests))
+
+        repaired = controller.reconcile_expired_interactive_unavailability(
+            "demo", availability=availability,
+            now=datetime(2026, 9, 16, 20, 55, 2, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(repaired["state"], "ALREADY_WAITING")
+        self.assertEqual(repaired["run_id"], waiting["run_id"])
+        direct = json.loads(interactive_store.read_text())[0]
+        self.assertEqual(direct["status"], "REVOKED")
+        self.assertNotIn("lease_verifier", direct)
+        self.assertEqual(json.loads(request_store.read_text())[0]["handoff_state"], "MANAGED_WAITING")
+        self.assertEqual(len(workspace.list_implementation_runs("demo")), 1)
+
+    def test_expired_interactive_wait_resumes_with_one_fresh_attempt(self) -> None:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="expired-interactive-resume",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        controller.claim_implementation("demo", "R1", executor="codex")
+        interactive_store = storage.control_data_dir("demo") / "interactive_runs.json"
+        interactive = json.loads(interactive_store.read_text())
+        interactive[0]["expires_at"] = "2026-09-16T20:55:00+00:00"
+        interactive_store.write_text(json.dumps(interactive))
+        availability = CodexAvailability(
+            available=False,
+            primary=RateLimitWindow(
+                "primary", used_percent=100.0,
+                resets_at="2026-09-16T20:56:00+00:00", exhausted=True,
+            ),
+            rate_limit_reached=True,
+            observed_at="2026-09-16T20:55:01+00:00",
+        )
+        waiting = controller.reconcile_expired_interactive_unavailability(
+            "demo", availability=availability,
+            now=datetime(2026, 9, 16, 20, 55, 1, tzinfo=timezone.utc),
+        )
+
+        first = workspace.claim_waiting_implementation_resume(waiting["run_id"])
+        second = workspace.claim_waiting_implementation_resume(waiting["run_id"])
+
+        self.assertIsNotNone(first)
+        assert first is not None
+        self.assertEqual(first.status, "QUEUED")
+        self.assertEqual(first.attempt_version, 1)
+        self.assertTrue(first.attempt_id)
+        self.assertIsNone(second)
 
     def test_controller_terminal_evidence_repairs_continuity_and_queue(self) -> None:
         self.write_canonical_project(
@@ -822,7 +1091,282 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertEqual(resolved.status, "COMPLETED")
         self.assertEqual(resolved.implementation_run_id, "controller-completed-run")
 
+    def _write_verified_obsolete_continuity_fixture(
+        self,
+        *,
+        worker_pid: int | None = None,
+        output_text: str = "",
+        evidence_requirement_id: str = "R1",
+        include_completed_evidence: bool = True,
+        terminal_status: str = "COMPLETED",
+    ) -> tuple[WorkflowController, str]:
+        self.write_canonical_project(
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: TODO\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            )
+        )
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1", request_kind="implementation",
+            payload={"task_numbers": [1]}, idempotency_key="verified-obsolete-continuity",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        log_root = storage.control_data_dir("demo") / "implementation_logs"
+        log_root.mkdir(parents=True, exist_ok=True)
+        output_path = log_root / "obsolete-last-message.txt"
+        log_path = log_root / "obsolete.log"
+        output_path.write_text(output_text, encoding="utf-8")
+        log_path.write_text("", encoding="utf-8")
+        workspace._save_implementation_runs(
+            [
+                {
+                    "run_id": "obsolete-continuity",
+                    "project_name": "demo",
+                    "requirement_id": "R1",
+                    "requirement_title": "Autonomous delivery",
+                    "status": "NEEDS_INSPECTION",
+                    "summary": "",
+                    "error": "",
+                    "created_at": "2026-10-10T09:00:00+00:00",
+                    "finished_at": "",
+                    "output_path": str(output_path),
+                    "log_path": str(log_path),
+                    "worker_pid": worker_pid,
+                    "queue_request_id": request.request_id,
+                    "controller_run_id": "obsolete-controller-run",
+                    "executor_attempts": [
+                        {"input_tokens": 0, "output_tokens": 0, "substantive_work_began": True}
+                    ],
+                    "events": [],
+                }
+            ],
+            "demo",
+        )
+        storage.atomic_write_json(
+            storage.control_data_dir("demo") / "interactive_runs.json",
+            [
+                {
+                    "run_id": "replacement-run",
+                    "requirement_id": "R1",
+                    "status": terminal_status,
+                    "completed_at": "2026-10-10T11:00:00+00:00",
+                    "evidence": {"summary": "Replacement completed."},
+                }
+            ],
+        )
+        if include_completed_evidence:
+            storage.append_history(
+                "demo",
+                {
+                    "event_id": "replacement-evidence",
+                    "event_type": "implementation_evidence_recorded",
+                    "actor": "codex",
+                    "run_id": "replacement-run",
+                    "requirement_id": evidence_requirement_id,
+                    "status": "COMPLETED",
+                    "summary": "Replacement completed.",
+                },
+            )
+        controller.resolve_codex_work_request(
+            "demo", request.request_id, actor="codex", status=terminal_status,
+            summary="Replacement completed.", implementation_run_id="replacement-run",
+        )
+        return controller, request.request_id
+
+    def test_verified_completed_terminal_supersedes_obsolete_continuity_once(self) -> None:
+        controller, request_id = self._write_verified_obsolete_continuity_fixture()
+
+        self.assertEqual(controller.reconcile_managed_implementation_terminals("demo"), 1)
+        run = workspace.list_implementation_runs("demo")[0]
+        request = controller.list_codex_work_requests("demo")[0]
+        self.assertEqual(run.status, "SUPERSEDED")
+        self.assertEqual(request.status, "COMPLETED")
+        self.assertEqual(request.implementation_run_id, "replacement-run")
+        self.assertEqual(controller.reconcile_managed_implementation_terminals("demo"), 0)
+        events = [
+            item for item in controller.history("demo", limit=100)
+            if item.get("event_type") == "managed_continuity_superseded"
+            and item.get("request_id") == request_id
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["replacement_run_id"], "replacement-run")
+
+    def test_verified_supersession_is_concurrent_and_history_repair_safe(self) -> None:
+        controller, request_id = self._write_verified_obsolete_continuity_fixture()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(
+                pool.map(
+                    lambda _: controller.reconcile_managed_implementation_terminals("demo"),
+                    range(2),
+                )
+            )
+        self.assertEqual(sorted(results), [0, 1])
+        self.assertEqual(workspace.list_implementation_runs("demo")[0].status, "SUPERSEDED")
+        events = [
+            item for item in controller.history("demo", limit=100)
+            if item.get("event_type") == "managed_continuity_superseded"
+            and item.get("request_id") == request_id
+        ]
+        self.assertEqual(len(events), 1)
+
+        history_path = self.root / "projects" / "demo" / "product" / "history.jsonl"
+        retained = [
+            line for line in history_path.read_text(encoding="utf-8").splitlines()
+            if json.loads(line).get("event_type") != "managed_continuity_superseded"
+        ]
+        history_path.write_text("\n".join(retained) + "\n", encoding="utf-8")
+
+        self.assertEqual(controller.reconcile_managed_implementation_terminals("demo"), 0)
+        repaired = [
+            item for item in controller.history("demo", limit=100)
+            if item.get("event_type") == "managed_continuity_superseded"
+            and item.get("request_id") == request_id
+        ]
+        self.assertEqual(len(repaired), 1)
+
+    def test_obsolete_continuity_supersession_fails_closed_for_ambiguity(self) -> None:
+        cases = (
+            {"worker_pid": 321},
+            {"output_text": "unmatched substantive output"},
+            {"evidence_requirement_id": "R2"},
+            {"include_completed_evidence": False},
+            {"terminal_status": "FAILED"},
+        )
+        for index, overrides in enumerate(cases):
+            with self.subTest(case=index):
+                controller, _ = self._write_verified_obsolete_continuity_fixture(**overrides)
+                self.assertEqual(
+                    controller.reconcile_managed_implementation_terminals("demo"), 0
+                )
+                self.assertEqual(
+                    workspace.list_implementation_runs("demo")[0].status,
+                    "NEEDS_INSPECTION",
+                )
+                self.tearDown()
+                self.setUp()
+
+    def test_later_verified_terminal_delivery_supersedes_infrastructure_failure(self) -> None:
+        self.write_canonical_project(
+            requirement_status="DONE",
+            tasks=(
+                "\n## Task 1: Deliver continuity\n\n"
+                "Type: Feature Task\nStatus: DONE\nRequirement: R1\n\n"
+                "Goal:\nDeliver the approved continuity path.\n"
+            ),
+        )
+        controller = WorkflowController()
+        obsolete_request = controller.create_codex_work_request(
+            "demo", "Implement R1.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1",
+            idempotency_key="obsolete-cross-request",
+        )
+        controller.claim_codex_work_request(
+            "demo", obsolete_request.request_id, actor="codex"
+        )
+        controller.resolve_codex_work_request(
+            "demo", obsolete_request.request_id, actor="codex", status="BLOCKED",
+            summary="The original managed attempt stopped before execution.",
+            implementation_run_id="obsolete-continuity",
+        )
+        log_root = storage.control_data_dir("demo") / "implementation_logs"
+        log_root.mkdir(parents=True, exist_ok=True)
+        log_path = log_root / "obsolete.log"
+        log_path.write_text("pre-execution worker traceback", encoding="utf-8")
+        workspace._save_implementation_runs(
+            [
+                {
+                    "run_id": "obsolete-continuity",
+                    "project_name": "demo",
+                    "requirement_id": "R1",
+                    "requirement_title": "Autonomous delivery",
+                    "status": workspace.WORKER_INFRASTRUCTURE_FAILURE,
+                    "summary": "",
+                    "error": "",
+                    "created_at": "2026-10-10T09:00:00+00:00",
+                    "finished_at": "",
+                    "output_path": str(log_root / "missing-last-message.txt"),
+                    "log_path": str(log_path),
+                    "worker_pid": 999999,
+                    "queue_request_id": obsolete_request.request_id,
+                    "controller_run_id": "",
+                    "executor_attempts": [],
+                    "safe_code": "WORKER_IDENTITY_UNVERIFIED",
+                    "events": [],
+                }
+            ],
+            "demo",
+        )
+
+        replacement_request = controller.create_codex_work_request(
+            "demo", "Complete the remaining R1 work.", requested_by="test", source="unit",
+            requested_role="engineer", requirement_id="R1",
+            idempotency_key="replacement-cross-request",
+        )
+        controller.claim_codex_work_request(
+            "demo", replacement_request.request_id, actor="codex"
+        )
+        storage.atomic_write_json(
+            storage.control_data_dir("demo") / "interactive_runs.json",
+            [
+                {
+                    "run_id": "replacement-run",
+                    "requirement_id": "R1",
+                    "status": "COMPLETED",
+                    "completed_at": "2026-10-10T11:00:00+00:00",
+                    "evidence": {"summary": "Replacement completed."},
+                }
+            ],
+        )
+        storage.append_history(
+            "demo",
+            {
+                "event_id": "replacement-evidence",
+                "event_type": "implementation_evidence_recorded",
+                "actor": "codex",
+                "run_id": "replacement-run",
+                "requirement_id": "R1",
+                "status": "COMPLETED",
+                "completed_task_numbers": [1],
+                "remaining_task_numbers": [],
+                "summary": "Replacement completed.",
+                "recorded_at": "2026-10-10T11:00:00+00:00",
+            },
+        )
+        controller.resolve_codex_work_request(
+            "demo", replacement_request.request_id, actor="codex", status="COMPLETED",
+            summary="Replacement completed.", implementation_run_id="replacement-run",
+        )
+
+        with patch.object(service_module, "utc_now", return_value="2026-10-10T12:00:00+00:00"):
+            self.assertEqual(
+                controller.reconcile_managed_implementation_terminals("demo"), 1
+            )
+        reconciled = workspace.list_implementation_runs("demo")[0]
+        requests = {
+            item.request_id: item
+            for item in controller.list_codex_work_requests("demo")
+        }
+        self.assertEqual(reconciled.status, "SUPERSEDED")
+        self.assertEqual(reconciled.worker_pid, None)
+        self.assertEqual(requests[obsolete_request.request_id].status, "BLOCKED")
+        self.assertEqual(requests[replacement_request.request_id].status, "COMPLETED")
+        self.assertEqual(controller.reconcile_managed_implementation_terminals("demo"), 0)
+        events = [
+            item for item in controller.history("demo", limit=100)
+            if item.get("event_type") == "managed_continuity_superseded"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["replacement_run_id"], "replacement-run")
+        self.assertEqual(
+            events[0]["replacement_request_id"], replacement_request.request_id
+        )
+
     def test_first_terminal_history_repairs_mutable_request_drift_once(self) -> None:
+        self.write_canonical_project(requirement_status="DONE")
         controller = WorkflowController()
         request = controller.create_codex_work_request(
             "demo", "Complete general work.", requested_by="test", source="unit",
@@ -856,7 +1400,7 @@ class ControlPlaneTests(unittest.TestCase):
         ]
         self.assertEqual(len(repairs), 1)
 
-    def test_spawn_failure_terminalizes_bound_queue_without_controller_lease(self) -> None:
+    def test_spawn_failure_retains_typed_bounded_recovery_without_controller_lease(self) -> None:
         self.write_canonical_project(
             tasks=(
                 "\n## Task 1: Deliver continuity\n\n"
@@ -878,8 +1422,11 @@ class ControlPlaneTests(unittest.TestCase):
             )
 
         resolved = controller.list_codex_work_requests("demo")[0]
-        self.assertEqual(run["status"], "FAILED")
-        self.assertEqual(resolved.status, "FAILED")
+        self.assertEqual(run["status"], workspace.WORKER_INFRASTRUCTURE_FAILURE)
+        self.assertEqual(run["safe_code"], "WORKER_STARTUP_TRANSIENT")
+        self.assertEqual(run["startup_evidence"]["stage"], "binding")
+        self.assertEqual(storage.load_json(storage.control_data_dir("demo") / "interactive_runs.json", []), [])
+        self.assertEqual(resolved.status, "CLAIMED_BY_CODEX")
         self.assertEqual(resolved.implementation_run_id, run["run_id"])
         self.assertNotIn("lease", resolved.summary.lower())
 
@@ -1375,6 +1922,36 @@ class ControlPlaneTests(unittest.TestCase):
                 requested_role="unbounded_super_agent",
             )
 
+    def test_next_action_surfaces_managed_inspection_before_claimed_queue_item(self) -> None:
+        self.write_canonical_project()
+        controller = WorkflowController()
+        request = controller.create_codex_work_request(
+            "demo",
+            "Implement R1.",
+            requested_by="test",
+            source="unit",
+            requested_role="engineer",
+            requirement_id="R1",
+        )
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        inspection = SimpleNamespace(
+            run_id="managed-run-1",
+            project_name="demo",
+            requirement_id="R1",
+            status=workspace.NEEDS_INSPECTION,
+            created_at="2026-09-24T08:00:00+00:00",
+            safe_category="pre_execution_retry_exhausted",
+            safe_code="PRE_EXECUTION_RETRY_EXHAUSTED",
+        )
+
+        with patch.object(workspace, "list_implementation_runs", return_value=[inspection]):
+            decision = controller.next_action("demo")
+
+        self.assertEqual(decision.next_role, "Engineer")
+        self.assertIn("managed-run-1", decision.next_action)
+        self.assertIn("must not be reported as actively implementing", decision.why)
+        self.assertEqual(decision.context["safe_code"], "PRE_EXECUTION_RETRY_EXHAUSTED")
+
     def test_os_learning_diagnosis_request_is_read_only_typed_and_idempotent(self) -> None:
         controller = WorkflowController()
         payload = {
@@ -1523,6 +2100,104 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertEqual(routed.next_role, "Architect")
         self.assertEqual(routed.context["diagnosis_id"], "diagnosis-high")
         self.assertNotEqual(routed.next_role, "Engineer")
+
+    def terminal_diagnosis_request(self, *, resolve_signal=True):
+        self.write_canonical_project(requirement_status="DONE")
+        controller = WorkflowController()
+        store = SystemLearningStore("demo")
+        signal = store.save_signal(self.learning_signal("signal-terminal"))
+        request = store.queue_diagnosis(signal)
+        controller.claim_codex_work_request("demo", request.request_id, actor="codex")
+        diagnosis = store.save_diagnosis(self.learning_diagnosis(signal.signal_id, "diagnosis-terminal"))
+        controller.resolve_codex_work_request(
+            "demo", request.request_id, actor="codex", status="COMPLETED",
+            summary="Diagnosis completed.", diagnosis_id=diagnosis.diagnosis_id,
+        )
+        for status in (("experimenting", "resolved") if resolve_signal else ()):
+            signal = store.save_signal(store.signal(signal.signal_id).model_copy(update={"status": status}))
+        return controller, store, request
+
+    def test_typed_review_is_unique_under_concurrency_and_not_repeated(self):
+        controller, _, origin = self.terminal_diagnosis_request(resolve_signal=False)
+        def create(index):
+            return controller.create_codex_work_request(
+                "demo", "Review exact diagnosis.", requested_by="test", source="unit",
+                requested_role="architect", diagnosis_request_id=origin.request_id,
+                idempotency_key=f"different-key-{index}",
+            )
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            reviews = list(pool.map(create, range(10)))
+        self.assertEqual(len({r.request_id for r in reviews}), 1)
+        review = reviews[0]
+        self.assertEqual(controller.next_action("demo").next_role, "Architect")
+        controller.claim_codex_work_request("demo", review.request_id, actor="codex")
+        controller.resolve_codex_work_request(
+            "demo", review.request_id, actor="codex", status="COMPLETED", summary="Review completed.",
+        )
+        self.assertEqual(controller.next_action("demo").next_role, "PM")
+        self.assertEqual(create(12).request_id, review.request_id)
+        self.assertEqual(len(controller.list_codex_work_requests("demo")), 2)
+
+    def test_queued_review_becomes_non_actionable_when_signal_resolves(self):
+        controller, store, origin = self.terminal_diagnosis_request(resolve_signal=False)
+        review = controller.create_codex_work_request(
+            "demo", "Review", requested_by="test", source="unit", requested_role="architect",
+            diagnosis_request_id=origin.request_id,
+        )
+        for status in ("experimenting", "resolved"):
+            store.save_signal(store.signal("signal-terminal").model_copy(update={"status": status}))
+        self.assertEqual(controller.next_action("demo").next_role, "None")
+        with self.assertRaisesRegex(ValueError, "consumed"):
+            controller.claim_codex_work_request("demo", review.request_id, actor="codex")
+        self.assertEqual(controller.list_codex_work_requests("demo")[0].status, "READY_FOR_CODEX")
+
+    def test_review_creation_rejects_terminal_origin_and_wrong_role(self):
+        controller, _, origin = self.terminal_diagnosis_request()
+        with self.assertRaisesRegex(ValueError, "consumed"):
+            controller.create_codex_work_request(
+                "demo", "Review", requested_by="test", source="unit",
+                requested_role="architect", diagnosis_request_id=origin.request_id,
+            )
+        with self.assertRaisesRegex(ValueError, "role"):
+            controller.create_codex_work_request(
+                "demo", "Review", requested_by="test", source="unit",
+                requested_role="engineer", diagnosis_request_id=origin.request_id,
+            )
+
+    def test_terminal_diagnosis_projection_is_concurrent_read_only_and_idle(self):
+        controller, store, request = self.terminal_diagnosis_request()
+        before = {p: p.read_bytes() for p in self.root.rglob("*.json*")}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(lambda _: controller.next_action("demo"), range(12)))
+        self.assertTrue(all(x.next_role == "None" for x in results))
+        for path, content in before.items():
+            self.assertEqual(path.read_bytes(), content, str(path))
+        self.assertEqual(len(controller.list_codex_work_requests("demo")), 1)
+        self.assertEqual(store.signal("signal-terminal").status, "resolved")
+
+    def test_terminal_projection_does_not_hide_active_requirement(self):
+        controller, _, _ = self.terminal_diagnosis_request()
+        self.write_canonical_project(requirement_status="IN_PROGRESS")
+        decision = controller.next_action("demo")
+        self.assertIn("R1", decision.next_action)
+        self.assertNotIn("diagnosis-terminal", decision.next_action)
+
+    def test_terminal_projection_reports_backlog_without_activation(self):
+        controller, _, _ = self.terminal_diagnosis_request()
+        self.write_canonical_project(requirement_status="BACKLOG")
+        decision = controller.next_action("demo")
+        self.assertEqual(decision.next_role, "None")
+        self.assertIn("backlog", decision.why)
+        self.assertEqual(load_requirement_document("demo").all_requirements[0].status, "BACKLOG")
+
+    def test_terminal_projection_missing_link_requires_inspection_without_replay(self):
+        controller, store, request = self.terminal_diagnosis_request()
+        # Simulate a lost store, not a fabricated completion record.
+        store._path("diagnoses").unlink()
+        decision = controller.next_action("demo")
+        self.assertEqual(decision.context["lineage_outcome"], "ambiguous")
+        self.assertEqual(decision.next_role, "Product Director")
+        self.assertEqual(len(controller.list_codex_work_requests("demo")), 1)
 
     def test_qualified_audit_seed_queues_and_resolves_insufficient_evidence(self) -> None:
         self.write_canonical_project(requirement_status="DONE")

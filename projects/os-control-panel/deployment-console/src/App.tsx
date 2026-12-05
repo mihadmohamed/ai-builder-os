@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { loadFirstProject, runPreflight } from "./api";
+import { loadFirstProject, loadLocalIntelligence, runPreflight } from "./api";
 import { Alert, ArrowRight, Back, Check, ChevronDown, ChevronRight, External, Info, Menu, Minus, MoreVertical, Search, X } from "./icons";
-import { previewState } from "./previewData";
-import type { CheckState, ConsoleState, StepState } from "./types";
+import type { CheckState, ConsoleState, LocalIntelligenceProfile, StepState } from "./types";
+import ExecutionGraphsView from "./ExecutionGraphsView";
+import LaboratoryView from "./LaboratoryView";
 
-const isPreview = new URLSearchParams(window.location.search).has("preview");
-const recoveryPreview = new URLSearchParams(window.location.search).get("preview") === "recovery";
 
 function StatusMark({ state, size = "normal" }: { state: CheckState | StepState; size?: "normal" | "small" }) {
   const kind = state === "PASS" || state === "complete" ? "success" : state === "FAIL" || state === "failed" ? "danger" : state === "active" ? "active" : "muted";
@@ -13,8 +12,9 @@ function StatusMark({ state, size = "normal" }: { state: CheckState | StepState;
   return <span className={`status-mark ${kind} ${size}`} aria-label={String(state).replace("_", " ")}><Icon /></span>;
 }
 
-function ConsoleHeader({ mobileOpen, onMobileToggle }: { mobileOpen: boolean; onMobileToggle: () => void }) {
+function ConsoleHeader({ mobileOpen, onMobileToggle, section = "deploy" }: { mobileOpen: boolean; onMobileToggle: () => void; section?: "deploy" | "operations" }) {
   return <>
+    <div className="private-route-bar desktop-route-bar"><span><i />Private Tailnet</span><code>/deployments/</code><small>Reboot-safe Mac service</small></div>
     <header className="desktop-header">
       <div className="brand">AI Builder OS</div>
       <nav aria-label="Console navigation"><a href="#overview">Workspace</a><a href="#project">Open project</a><a href="#inbox" className="inbox">Inbox<span /></a><a href="#new">New project</a></nav>
@@ -23,15 +23,24 @@ function ConsoleHeader({ mobileOpen, onMobileToggle }: { mobileOpen: boolean; on
     </header>
     <div className="project-nav desktop-header">
       <button className="project-switch">Career Coach Assistant <ChevronDown /></button>
-      <nav aria-label="Project navigation"><a href="#agents">Agents</a><a href="#requirements">Requirements</a><a href="#delivery">Delivery</a><a href="#quality">Quality</a><a href="#deploy" className="selected">Deploy</a></nav>
+      <nav aria-label="Project navigation"><a href="#agents">Agents</a><a href="#requirements">Requirements</a><a href="#delivery">Delivery</a><a href="#quality">Quality</a><a href="#deploy" className={section === "deploy" ? "selected" : ""}>Deploy</a><a href="#local-intelligence" className={section === "operations" ? "selected" : ""}>Operations</a></nav>
     </div>
     <header className="mobile-header">
       <button className="icon-button" onClick={onMobileToggle} aria-expanded={mobileOpen} aria-label="Open menu"><Menu /></button>
       <div className="mobile-breadcrumb"><strong>AI Builder OS</strong><span>/</span><span>Projects</span><span>/</span><span>Career Coach Assistant</span></div>
       <div className="avatar">JD</div>
-      {mobileOpen && <nav className="mobile-menu" aria-label="Mobile console navigation"><a href="#deploy">Deploy</a><a href="#history">History</a><a href="#logs">Logs</a><a href="#operations">Operations</a></nav>}
+      {mobileOpen && <nav className="mobile-menu" aria-label="Mobile console navigation"><a href="#deploy">Deployments</a><a href="#local-intelligence">Local intelligence</a><a href="#execution-graphs">Execution graphs</a><a href="#laboratory">Laboratory</a><a href="#history">History</a><a href="#logs">Logs</a></nav>}
     </header>
+    <div className="private-route-bar mobile-route-bar"><span><i />Private Tailnet</span><code>/deployments/</code></div>
   </>;
+}
+
+function OperationsNavigation({ active }: { active: "local-intelligence" | "execution-graphs" | "laboratory" }) {
+  return <nav className="operations-subnav desktop-only" aria-label="Operations navigation">
+    <a href="#local-intelligence" className={active === "local-intelligence" ? "selected" : ""} aria-current={active === "local-intelligence" ? "page" : undefined}>Local intelligence</a>
+    <a href="#execution-graphs" className={active === "execution-graphs" ? "selected" : ""} aria-current={active === "execution-graphs" ? "page" : undefined}>Execution graphs</a>
+    <a href="#laboratory" className={active === "laboratory" ? "selected" : ""}>Laboratory</a>
+  </nav>;
 }
 
 function SectionTitle({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
@@ -127,11 +136,8 @@ function DeploymentReview({ state, onClose }: { state: ConsoleState; onClose: ()
   async function preflight() {
     setBusy(true);
     try {
-      if (isPreview) setStatus("Preflight complete. One security finding requires review; the live application remains unchanged.");
-      else {
-        const result = await runPreflight(state.projectId);
-        setStatus(result.status === "READY" ? "Preflight passed. Request exact deployment authorization to continue." : "Deployment blocked. Resolve failed checks before continuing.");
-      }
+      const result = await runPreflight(state.projectId);
+      setStatus(result.status === "READY" ? "Preflight passed. Request exact deployment authorization to continue." : "Deployment blocked. Resolve failed checks before continuing.");
     } catch (error) { setStatus(error instanceof Error ? error.message : "Preflight failed."); }
     finally { setBusy(false); }
   }
@@ -140,9 +146,9 @@ function DeploymentReview({ state, onClose }: { state: ConsoleState; onClose: ()
 
 function RecoveryView({ state, onBack }: { state: ConsoleState; onBack: () => void }) {
   const [checked, setChecked] = useState(false);
-  const liveVersion = recoveryPreview ? "R121" : state.liveVersion;
-  const failedCandidateVersion = recoveryPreview ? "R122" : state.failedCandidateVersion;
-  const recoveryVersion = recoveryPreview ? "R121" : state.lastKnownGood === "—" ? state.liveVersion : state.lastKnownGood;
+  const liveVersion = state.liveVersion;
+  const failedCandidateVersion = state.failedCandidateVersion;
+  const recoveryVersion = state.lastKnownGood === "—" ? state.liveVersion : state.lastKnownGood;
   return <div className="recovery-page">
     <header className="recovery-nav"><button className="link-action" onClick={onBack}><Back /> Deployments</button><Menu /></header>
     <main>
@@ -162,22 +168,76 @@ function EmptyState({ error }: { error: string }) {
   return <main className="empty-state"><Info /><h1>No deployment project configured</h1><p>{error || "Configure one or more deployment manifests for the standalone API."}</p><code>AI_BUILDER_OS_DEPLOYMENT_MANIFESTS=/path/to/deployment.yaml</code></main>;
 }
 
+const unavailableProfiles = ["Embedding profile", "Reranking profile", "Alternate code profile"];
+
+function profileName(profile: LocalIntelligenceProfile): string {
+  return `${profile.model}${profile.quantisation ? ` · ${profile.quantisation}` : ""}`;
+}
+
+function LocalIntelligenceView({ mobileOpen, onMobileToggle }: { mobileOpen: boolean; onMobileToggle: () => void }) {
+  const [profiles, setProfiles] = useState<LocalIntelligenceProfile[]>([]);
+  const [selected, setSelected] = useState("");
+  const [projectionError, setProjectionError] = useState("");
+  useEffect(() => {
+    loadLocalIntelligence()
+      .then((payload) => {
+        if (payload.authority !== "controller-read-only") throw new Error("The local intelligence projection is not controller-authoritative.");
+        setProfiles(payload.profiles);
+        setSelected(payload.profiles[0] ? profileName(payload.profiles[0]) : "");
+        if (!payload.available) setProjectionError(payload.reason || "No compatible local runtime observation is available.");
+      })
+      .catch((reason: Error) => setProjectionError(reason.message));
+  }, []);
+  const selectedProfile = profiles.find((profile) => profileName(profile) === selected) ?? profiles[0];
+  const rows = [
+    ...profiles.map((profile) => ({ name: profileName(profile), runtime: `${profile.provider} ${profile.version}`, capabilities: profile.tool_support.length ? profile.tool_support.join(" · ") : "No governed tools", evidence: "Insufficient", resources: "Privacy-safe", drift: profile.state_reason || "Observed", eligibility: "Not eligible" })),
+    ...unavailableProfiles.map((name) => ({ name, runtime: "Not detected", capabilities: "Unavailable", evidence: "Unavailable", resources: "Unavailable", drift: "Unavailable", eligibility: "Unavailable" })),
+  ];
+  return <div className="app-shell intelligence-shell">
+    <ConsoleHeader mobileOpen={mobileOpen} onMobileToggle={onMobileToggle} section="operations" />
+    <OperationsNavigation active="local-intelligence" />
+    <main className="intelligence-page">
+      <div className="intelligence-breadcrumb">Operations <ChevronRight /> Local intelligence</div>
+      <div className="intelligence-heading"><div><h1>Local intelligence</h1><p>Inspect local runtime profiles and the evidence that controls governed routing eligibility.</p></div><div className="authority"><strong>Controller-authoritative</strong><span>Read-only projection</span></div></div>
+      <div className="intelligence-filters"><label>Runtime<select><option>All runtimes</option></select></label><label>Capability<select><option>All capabilities</option></select></label><label>Eligibility<select><option>All states</option></select></label><label>Evidence<select><option>All evidence</option></select></label><label className="profile-search"><span>Search profiles</span><input aria-label="Search profiles" placeholder="Search profiles…" /></label></div>
+      {projectionError && <div className="projection-notice" role="status"><strong>Local evidence unavailable</strong><span>{projectionError}</span></div>}
+      <div className="intelligence-grid">
+        <section className="matrix-panel"><header><div><h2>Capability matrix</h2><p>Observed on this machine · privacy-safe derived state</p></div><span>{rows.length} profile boundaries</span></header><div className="matrix-head"><span>Profile</span><span>Runtime</span><span>Capabilities</span><span>Evidence</span><span>Resources</span><span>Drift</span><span>Eligibility</span></div>{rows.map((profile) => <button key={profile.name} className={`matrix-row ${selected === profile.name ? "selected" : ""}`} onClick={() => setSelected(profile.name)}><strong>{profile.name}</strong><span>{profile.runtime}</span><span>{profile.capabilities}</span><span>{profile.evidence}</span><span>{profile.resources}</span><span>{profile.drift}</span><span>{profile.eligibility}</span></button>)}<footer>Installed profiles are discovered locally. No model download or licence action is available on this surface.</footer></section>
+        <aside className="profile-panel"><header><div><small>PROFILE DETAIL</small><h2>{selected || "No detected profile"}</h2><p>{selectedProfile ? "Detected locally · not route-eligible" : "Controller evidence unavailable"}</p></div><span className="evidence-tag">Insufficient evidence</span></header><nav><button className="active">Overview</button><button>Capability evidence</button><button>Drift</button></nav><section><h3>Profile identity</h3><dl><div><dt>Provider / runtime</dt><dd>{selectedProfile ? `${selectedProfile.provider} ${selectedProfile.version}` : "Unavailable"}</dd></div><div><dt>Model / quantisation</dt><dd>{selectedProfile ? `${selectedProfile.model} · ${selectedProfile.quantisation}` : "Unavailable"}</dd></div><div><dt>Privacy boundary</dt><dd>{selectedProfile?.privacy_boundary || "Local loopback only"}</dd></div><div><dt>Host observation</dt><dd>Derived · private</dd></div></dl></section><div className="profile-split"><section><h3>Routing eligibility</h3><strong className="not-eligible">Not eligible</strong><p>Comparable successful-outcome evidence has not been collected. Technical availability alone cannot authorize routing.</p></section><section><h3>Current resources</h3><dl><div><dt>Runtime</dt><dd>{selectedProfile ? "Observed" : "Unavailable"}</dd></div><div><dt>Loaded</dt><dd>Not exposed</dd></div><div><dt>Memory pressure</dt><dd>Privacy-safe only</dd></div></dl></section></div><section><h3>Shadow evaluation</h3><dl><div><dt>Minimum successful outcomes</dt><dd>0 / threshold pending</dd></div><div><dt>Quality, guardrails and rework</dt><dd>Unavailable</dd></div><div><dt>Latency and memory</dt><dd>Unavailable</dd></div></dl></section><footer><strong>↪ Governed fallback</strong><p>Use deterministic work where eligible, otherwise the authorized Codex tier. Never route back to local during the same attempt chain.</p></footer></aside>
+      </div>
+    </main>
+  </div>;
+}
+
 export default function App() {
-  const [state, setState] = useState<ConsoleState | null>(isPreview ? previewState : null);
-  const [loading, setLoading] = useState(!isPreview);
+  const [state, setState] = useState<ConsoleState | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [deployOpen, setDeployOpen] = useState(false);
-  const [recoveryOpen, setRecoveryOpen] = useState(recoveryPreview);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [migrationChecked, setMigrationChecked] = useState(false);
+  const [route, setRoute] = useState(window.location.hash || "#deploy");
+  const localIntelligence = route === "#local-intelligence";
+  const executionGraphs = route === "#execution-graphs";
+  const laboratory = route === "#laboratory" || route.startsWith("#laboratory/");
 
   useEffect(() => {
-    if (isPreview) return;
-    loadFirstProject().then(setState).catch((reason: Error) => setError(reason.message)).finally(() => setLoading(false));
+    const updateRoute = () => { setRoute(window.location.hash || "#deploy"); setMobileOpen(false); };
+    window.addEventListener("hashchange", updateRoute);
+    return () => window.removeEventListener("hashchange", updateRoute);
   }, []);
-  const title = useMemo(() => state ? `Deploy ${state.applicationName}` : "Deployment Console", [state]);
+
+  useEffect(() => {
+    if (executionGraphs || localIntelligence || laboratory) return;
+    loadFirstProject().then(setState).catch((reason: Error) => setError(reason.message)).finally(() => setLoading(false));
+  }, [executionGraphs, localIntelligence, laboratory]);
+  const title = useMemo(() => laboratory ? "Laboratory" : executionGraphs ? "Execution graphs" : localIntelligence ? "Local intelligence" : state ? `Deploy ${state.applicationName}` : "Deployment Console", [executionGraphs, localIntelligence, laboratory, state]);
   useEffect(() => { document.title = `${title} · AI Builder OS`; }, [title]);
 
+  if (laboratory) return <LaboratoryView />;
+  if (localIntelligence) return <LocalIntelligenceView mobileOpen={mobileOpen} onMobileToggle={() => setMobileOpen((value) => !value)} />;
+  if (executionGraphs) return <div className="app-shell execution-shell"><ConsoleHeader mobileOpen={mobileOpen} onMobileToggle={() => setMobileOpen((value) => !value)} section="operations" /><OperationsNavigation active="execution-graphs" /><ExecutionGraphsView /></div>;
   if (loading) return <div className="loading">Loading deployment state…</div>;
   if (!state) return <EmptyState error={error} />;
   if (recoveryOpen) return <RecoveryView state={state} onBack={() => setRecoveryOpen(false)} />;

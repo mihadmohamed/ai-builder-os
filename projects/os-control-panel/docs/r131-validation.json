@@ -1,0 +1,217 @@
+{
+  "requirement_id": "R131",
+  "source_sha256": "24d3a3e9be625be5bbd159c6765f87ad9ea86967493bbe5470db76a68877bc48",
+  "status": "KNOWN_FAILURES",
+  "runs": [
+    {
+      "report_id": "4584bda3b2d66035de4c9cec22c7905c389582450f9fca576aa2a078144c38ac",
+      "order": "stable",
+      "seed": 0,
+      "cases": 821,
+      "passing": 813,
+      "observed_failures": 8
+    },
+    {
+      "report_id": "a7580f4b84be5865e5d8a98fcab99205c0b43b06826d9dc955746c98423b44c9",
+      "order": "stable",
+      "seed": 0,
+      "cases": 821,
+      "passing": 813,
+      "observed_failures": 8
+    },
+    {
+      "report_id": "75f77d8f89b05e406066844ad66fa57ad8f691807f56d505a1334eddbb355b33",
+      "order": "shuffled",
+      "seed": 131,
+      "cases": 821,
+      "passing": 813,
+      "observed_failures": 8
+    }
+  ],
+  "exact_outcome_and_failure_fingerprint_match": true,
+  "new_regressions": [],
+  "quarantine": [
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_admitted_landing_prioritizes_profile_workflow",
+      "fingerprint": "f1ecbde694b938f9d508363a116dacf83c35f224f3cda85c0b6845e81ecaec13",
+      "source_sha256": "24d3a3e9be625be5bbd159c6765f87ad9ea86967493bbe5470db76a68877bc48",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R131 Task 496: unchanged R137 failure fingerprints in three full isolated runs; report 4584bda3b2d66035de4c9cec22c7905c389582450f9fca576aa2a078144c38ac",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_hosted_learning_package_has_required_deployment_files",
+      "fingerprint": "891acdfb37811272ac63ba7cce5c6d2d0ef4039784906c1f6f9bc50e62378bc8",
+      "source_sha256": "24d3a3e9be625be5bbd159c6765f87ad9ea86967493bbe5470db76a68877bc48",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R131 Task 496: unchanged R137 failure fingerprints in three full isolated runs; report 4584bda3b2d66035de4c9cec22c7905c389582450f9fca576aa2a078144c38ac",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_non_approved_user_can_open_learning_preview_dialog",
+      "fingerprint": "bcd5824dc5fb620ec3aac832c6a19a24d5c10cef0c37ebe767e56b82f147135d",
+      "source_sha256": "24d3a3e9be625be5bbd159c6765f87ad9ea86967493bbe5470db76a68877bc48",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R131 Task 496: unchanged R137 failure fingerprints in three full isolated runs; report 4584bda3b2d66035de4c9cec22c7905c389582450f9fca576aa2a078144c38ac",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_non_approved_user_can_submit_access_request",
+      "fingerprint": "f0f468beb6887d01e60258503f9105b8fe0b3568ff3851c7bfc753eacae24247",
+      "source_sha256": "24d3a3e9be625be5bbd159c6765f87ad9ea86967493bbe5470db76a68877bc48",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R131 Task 496: unchanged R137 failure fingerprints in three full isolated runs; report 4584bda3b2d66035de4c9cec22c7905c389582450f9fca576aa2a078144c38ac",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_signed_out_oidc_state_explains_pilot_shell",
+      "fingerprint": "15c4c6cd24c2cf154cfc58a64f6ef0e9f8f48dc8631bfca1f4e431f62322e1a4",
+      "source_sha256": "24d3a3e9be625be5bbd159c6765f87ad9ea86967493bbe5470db76a68877bc48",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R131 Task 496: unchanged R137 failure fingerprints in three full isolated runs; report 4584bda3b2d66035de4c9cec22c7905c389582450f9fca576aa2a078144c38ac",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_standalone_navigation_renders_agent_owned_learning_plan",
+      "fingerprint": "5e2c9cd376f9bcfbb5defcfae2ca4b0538ffe96e5e4555b832870e320efaeb92",
+      "source_sha256": "24d3a3e9be625be5bbd159c6765f87ad9ea86967493bbe5470db76a68877bc48",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R131 Task 496: unchanged R137 failure fingerprints in three full isolated runs; report 4584bda3b2d66035de4c9cec22c7905c389582450f9fca576aa2a078144c38ac",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_workspace.WorkspaceSummaryTests.test_learning_concept_navigation_sections_follow_family_hierarchy",
+      "fingerprint": "6807b55702c85e10ca2dad38cc9eb810d5a7919ef1937d64a739634170e4ca89",
+      "source_sha256": "24d3a3e9be625be5bbd159c6765f87ad9ea86967493bbe5470db76a68877bc48",
+      "owner": "QA",
+      "reason": "Existing concept-family hierarchy expectation differs from current behavior.",
+      "evidence": "R131 Task 496: unchanged R137 failure fingerprints in three full isolated runs; report 4584bda3b2d66035de4c9cec22c7905c389582450f9fca576aa2a078144c38ac",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_workspace.WorkspaceSummaryTests.test_personalized_learning_plan_prefers_parent_step_for_recommended_child",
+      "fingerprint": "e8727f2320a8c2320546da025bc9657049225e436115182c02001352d06eaf80",
+      "source_sha256": "24d3a3e9be625be5bbd159c6765f87ad9ea86967493bbe5470db76a68877bc48",
+      "owner": "QA",
+      "reason": "Existing concept-family hierarchy expectation differs from current behavior.",
+      "evidence": "R131 Task 496: unchanged R137 failure fingerprints in three full isolated runs; report 4584bda3b2d66035de4c9cec22c7905c389582450f9fca576aa2a078144c38ac",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    }
+  ],
+  "quarantine_expiry_preserved": true,
+  "expiry_reclassifies_all_eight_as_regressions": true,
+  "focused_tests": {
+    "laboratory": 20,
+    "deployment_api": 4
+  },
+  "browser": [
+    {
+      "route": "specification",
+      "viewport": "desktop",
+      "no_overflow": true,
+      "identity": true,
+      "nonblank": true
+    },
+    {
+      "route": "comparison",
+      "viewport": "desktop",
+      "no_overflow": true,
+      "identity": true,
+      "nonblank": true
+    },
+    {
+      "route": "promotion",
+      "viewport": "desktop",
+      "no_overflow": true,
+      "identity": true,
+      "nonblank": true
+    },
+    {
+      "route": "monitoring",
+      "viewport": "desktop",
+      "no_overflow": true,
+      "identity": true,
+      "nonblank": true
+    },
+    {
+      "viewport": "desktop",
+      "console_errors": [],
+      "interactions": [
+        "search",
+        "status filter",
+        "open comparison",
+        "deep links",
+        "adoption request binds exact hashes",
+        "specification staging",
+        "HTTP failure clears stale data",
+        "retry recovers"
+      ],
+      "network_model_calls": false
+    },
+    {
+      "route": "specification",
+      "viewport": "mobile",
+      "no_overflow": true,
+      "identity": true,
+      "nonblank": true
+    },
+    {
+      "route": "comparison",
+      "viewport": "mobile",
+      "no_overflow": true,
+      "identity": true,
+      "nonblank": true
+    },
+    {
+      "route": "promotion",
+      "viewport": "mobile",
+      "no_overflow": true,
+      "identity": true,
+      "nonblank": true
+    },
+    {
+      "route": "monitoring",
+      "viewport": "mobile",
+      "no_overflow": true,
+      "identity": true,
+      "nonblank": true
+    },
+    {
+      "viewport": "mobile",
+      "console_errors": [],
+      "interactions": [
+        "search",
+        "status filter",
+        "open comparison",
+        "deep links",
+        "adoption request binds exact hashes",
+        "specification staging",
+        "HTTP failure clears stale data",
+        "retry recovers"
+      ],
+      "network_model_calls": false
+    }
+  ],
+  "mockup_manifest_sha256": "aa60d84f07b2a29a87d6841b39449164d1a599a87b76ec39dc8cd933f0842f5c",
+  "mockup_approval_event_id": "fee7c0b4-9f2f-4076-b15e-d40b162c4d9c",
+  "mockup_files_unchanged": true,
+  "limitations": [
+    "Fixtures establish local replay behavior only; live quality, token use, cost, production latency and energy remain unavailable.",
+    "Monitoring/adoption regression flow was exercised in an isolated test project only.",
+    "No production adoption, service reload, deployment, model download or API-billed model invocation occurred."
+  ]
+}

@@ -11202,7 +11202,7 @@ Validation:
 ## Task 423: Adapt Career Coach to the deployment contract
 
 Type: Feature Task
-Status: TODO
+Status: DONE
 Requirement: R122
 
 Goal:
@@ -11226,7 +11226,7 @@ Validation:
 ## Task 424: Validate Career Coach on the Mac mini host
 
 Type: Validation Task
-Status: TODO
+Status: DONE
 Requirement: R122
 
 Goal:
@@ -11250,7 +11250,7 @@ Validation:
 ## Task 425: Complete operator handoff and R122 acceptance
 
 Type: Validation Task
-Status: TODO
+Status: DONE
 Requirement: R122
 
 Goal:
@@ -11270,3 +11270,1847 @@ Validation:
 - Documentation contains the required eight operator documents and reflects actual implementation.
 - All portable platform and disposable validation suites pass.
 - R122 remains IN_PROGRESS or BLOCKED until live Career Coach, reboot, Tailscale, persistence, and no-dev-tool evidence is complete.
+
+## Task 426: Approve R125 recovery-state mockups and preservation map
+
+Type: Validation Task
+Status: DONE
+Requirement: R125
+
+Goal:
+Render and approve the complete operator experience for automatic waiting, inspection, fresh authorization, implementation failure, worker infrastructure failure, retry timing, and recovery evidence before changing the Control Panel UI.
+
+Requirements:
+- Cover Delivery/implementation-run states, details, safe diagnostics, retry/recovery actions, supervisor/version drift, and terminal outcomes.
+- Provide desktop and mobile renders for normal running, automatic waiting, needs inspection, fresh authorization, failed implementation, worker failure, and resumed/completed states.
+- Map every existing run action and every R125 operator capability to its intended location and state.
+
+Constraints:
+- Do not implement application UI in this task.
+- Do not expose prompts, raw output, account identity, cookies, credentials, lease tokens, private paths, or hidden reasoning.
+- Obtain explicit Product Director approval of the rendered mockups before Task 434 UI implementation.
+
+Validation:
+- Rendered desktop and mobile mockups cover the core routes and states rather than one overview screen.
+- A functionality-preservation map proves existing run inspection, waiting, retry, recovery, and outcome behavior remains reachable.
+- The Product Director explicitly approves the rendered mockups.
+
+## Task 427: Define versioned execution attempts and atomic lifecycle transitions
+
+Type: Feature Task
+Status: DONE
+Requirement: R125
+
+Goal:
+Establish the controller-owned attempt schema, transition reducer, write-ahead handoff repair, and compare-and-swap primitives that every later R125 slice uses.
+
+Requirements:
+- Add versioned attempt identity, stage, authority reference, process identity, classification, retry schedule, and safe timestamps within ImplementationRun continuity.
+- Keep request, run, and controller authority boundaries unchanged and make PREPARED/SCHEDULED materialization idempotent with stable identifiers.
+- Define terminal precedence, migration-as-read defaults, and one allowed transition table for queue, run, attempt, waiting, inspection, and terminal states.
+
+Constraints:
+- Do not introduce a parallel queue, direct worker authority, or competing implementation lease.
+- Preserve compatibility with existing run records and immutable canonical evidence.
+- Do not implement executor classification or UI behavior in this task.
+
+Validation:
+- State-reducer and persistence tests cover valid/invalid transitions, idempotent repair, stale versions, terminal precedence, and legacy reads.
+- Concurrent scheduling/launch tests prove only one CAS winner per attempt.
+- Existing request/run/claim and completion flows remain compatible.
+
+## Task 428: Implement typed Codex execution observations and deterministic classification
+
+Type: Feature Task
+Status: DONE
+Requirement: R125
+
+Goal:
+Preserve structured Codex CLI failure evidence through bounded parsing and evidence-ordered classification so exit code alone never decides terminality.
+
+Requirements:
+- Parse supported JSONL and machine signals into typed event, category, safe code, rejection type, retryability, exit, stage, began-work, and substantive-work observations.
+- Enforce precedence of structured JSONL, machine signal, supported App Server evidence, versioned bounded signatures, then safe unknown.
+- Produce nonblank privacy-safe classifications for usage/rate/capacity, configuration, authentication, policy, unsupported CLI, malformed invocation, infrastructure, implementation, and unknown failures.
+
+Constraints:
+- Do not use an LLM classifier or persist raw prompts, output, protocol frames, stderr, account identifiers, or secrets.
+- Bound all captured text and strengthen redaction before persistence.
+- Pin fixtures and capability expectations to observed CLI versions rather than private endpoint assumptions.
+
+Validation:
+- Deterministic cases cover structured exit 2, unfamiliar rate text, ambiguous exits, optimistic preflight followed by rejection, genuine failures, unknown-plus-available, and evidence precedence.
+- A read-only installed CLI compatibility probe is documented and executable without manufacturing quota exhaustion.
+- Privacy/redaction and nonblank-summary tests pass.
+
+## Task 429: Add supported App Server availability and retry policy
+
+Type: Feature Task
+Status: DONE
+Requirement: R125
+
+Goal:
+Use only supported installed Codex/App Server capabilities to distinguish temporary executor unavailability from terminal failure and calculate safe retry timing.
+
+Requirements:
+- Implement bounded capability probing and supported loopback/stdio health, start/restart, and account/rate-limit reads where available.
+- Represent App Server unavailability as a typed non-terminal infrastructure state with bounded rechecks.
+- Calculate retry time from the latest future exhausted-window reset plus buffer and deterministic jitter, falling back to capped backoff.
+
+Constraints:
+- Do not expose an App Server listener, reverse-engineer private endpoints, consume reset credits, or create tight polling loops.
+- Persist only safe availability, capability, policy, CLI version, and retry metadata.
+- Retry-now may refresh early but must not bypass retry-after, availability, gates, or CAS.
+
+Validation:
+- Tests cover available, exhausted, stale, unsupported, malformed, and unavailable App Server responses.
+- Retry/reset/backoff calculations are deterministic, bounded, and race-safe.
+- App Server failure does not create false implementation-terminal evidence.
+
+## Task 430: Harden worker startup identity and orphan reconciliation
+
+Type: Feature Task
+Status: DONE
+Requirement: R125
+
+Goal:
+Classify worker startup and process-loss states using stage-aware identity and availability evidence rather than PID or heartbeat alone.
+
+Requirements:
+- Track run, attempt, launch state, PID, observable command identity, process-start identity, heartbeat, began-work, and substantive-work signals.
+- Distinguish scheduled-unclaimed, launching-unspawned, spawned-unbound, owned-not-running, lost-running, zombie, dead, reused-PID, mismatched identity, and inspection denial.
+- Add bounded per-stage startup grace plus clean-subprocess validation for repository root, source paths, registry, runtime root, Codex executable, user-home context, and configured overrides.
+
+Constraints:
+- PID alone never authorizes recovery.
+- After substantive work, ambiguity must enter authority-free NEEDS_INSPECTION rather than blind replay.
+- Use typed WORKER_IMPORT_FAILED, WORKER_STARTUP_FAILED, and WORKER_BIND_FAILED outcomes.
+
+Validation:
+- Tests cover every orphan/startup class, PID reuse, denied inspection, grace expiry, missing imports/source paths, quota during worker loss, and available-executor orphan analysis.
+- Clean LaunchAgent-like subprocess environment validation passes.
+- No retry path duplicates a live or ambiguously substantive worker.
+
+## Task 431: Implement exact-once waiting and fresh-authority resume
+
+Type: Feature Task
+Status: DONE
+Requirement: R125
+
+Goal:
+Make retryable Codex unavailability durable across lease expiry, worker death, supervisor restart, and Mac reboot, then resume exactly once after full canonical revalidation.
+
+Requirements:
+- Suspend or release active authority before publishing WAITING_FOR_EXECUTOR and write no terminal task, request, or implementation evidence while waiting.
+- Under the project lock, revalidate request lineage, repository identity, requirement/task fingerprints, eligibility, approvals/mockup gates, terminal absence, conflicts, and active-worker absence before CAS WAITING to a new scheduled attempt.
+- Discard expired credentials and acquire fresh authority; treat revoked or drifted authority as a typed gate failure; make terminal evidence win every race.
+
+Constraints:
+- Never reuse an expired lease, bypass approval gates, or reinterpret a terminal attempt as waiting.
+- Supervisor and manual wakeups must share the same CAS path.
+- Keep waiting outside dead-worker terminal reconciliation.
+
+Validation:
+- Concurrency tests prove at most one resumed worker across supervisor/manual races and duplicate cycles.
+- Tests cover lease expiry, requirement/task drift, terminal-wins-late-retry, conflicting execution, App Server unavailable, retry not due, and fresh claim failure.
+- Durable wait/resume survives simulated supervisor and host restart.
+
+## Task 432: Add governed known-defect recovery and legacy safeguards
+
+Type: Feature Task
+Status: DONE
+Requirement: R125
+
+Goal:
+Provide an attributable controller-owned way to inspect and supersede narrowly allowlisted historical misclassifications without editing runtime JSON or reopening genuine failures.
+
+Requirements:
+- Inspect an exact historical run against immutable evidence, lineage, fingerprints, product outcome, and a versioned defect policy.
+- Seal the proposed recovery, require applicable governed authorization, append supersession history, revoke stale authority, and create a fresh request/run/attempt only through normal paths.
+- Retain R4/R122 code-2 records as candidates only after exact inspection; keep R119 reconciliation immutable regression input and R116 unowned records inspectable but non-authoritative.
+
+Constraints:
+- Reject completed outcomes, cancellations, policy/auth/config failures, implementation/test/validation failures, missing lineage, drift, and arbitrary historical reopening.
+- Do not delete, rewrite, or directly mutate historical/runtime JSON records.
+- Do not auto-launch legacy unowned work.
+
+Validation:
+- Positive fixtures prove exact allowlisted supersession with preserved history and fresh authority.
+- Negative fixtures reject every genuine-failure and insufficient-evidence class.
+- Recovery is idempotent, replay-safe, privacy-safe, and auditable.
+
+## Task 433: Version and harden the execution supervisor
+
+Type: Feature Task
+Status: DONE
+Requirement: R125
+
+Goal:
+Make supervisor operation inspectable, bounded, reload-safe, and single-instance while it reconciles and resumes durable attempts.
+
+Requirements:
+- Expose privacy-safe source commit/hash, process start, configuration, classifier, schema, policy, and CLI versions plus source-after-start drift.
+- Add bounded cycle aggregates and typed skip reasons for waiting, due, scheduled, checked, resumed, skipped, rejected, launch, and cycle failures.
+- Validate installation/imports before safe launchd reload, enforce single-instance/project locking, and reconcile durable state before launching work.
+
+Constraints:
+- Do not emit unbounded idle history or duplicate workers during reload.
+- Supervisor triggers controller transitions only and owns no independent work authority.
+- Do not mutate host services without separate external-action authorization.
+
+Validation:
+- Tests cover duplicate cycles, concurrent supervisors, version drift, failed validation, safe restart, state reconciliation, and each skip reason.
+- A local non-destructive supervisor installation/reload proof is documented; live host reload remains a separate approved action.
+- Observability contains no sensitive runtime content.
+
+## Task 434: Implement the approved interruption and recovery UI
+
+Type: Feature Task
+Status: DONE
+Requirement: R125
+
+Goal:
+Implement the Task 426 approved Control Panel states and actions as a truthful projection of controller-owned interruption and recovery state.
+
+Requirements:
+- Render Waiting automatically, Needs inspection, Needs fresh authorization, Failed implementation, Worker infrastructure failure, resumed, and terminal states with project, requirement, attempt, safe category, last attempt, expected retry, App Server state, gate outcome, and permitted action.
+- Implement only controller-backed refresh, retry-now, inspection, recovery-review, and navigation actions allowed by the approved mockup.
+- Preserve existing Delivery/implementation-run behavior and accessibility across desktop and mobile.
+
+Constraints:
+- Task 426 mockup approval is mandatory before this task starts.
+- Do not duplicate classification, gating, CAS, or recovery logic in the UI.
+- Never show prompts, traces, raw executor output, credentials, account identities, cookies, lease tokens, private paths, or hidden reasoning.
+
+Validation:
+- Every approved desktop/mobile route and state matches the mockup and functionality-preservation map.
+- UI/controller tests prove action authorization, typed no-launch reasons, safe summaries, and legacy state handling.
+- Existing Streamlit navigation, Delivery inspection, waiting/retry, and terminal outcomes regressions pass.
+
+## Task 435: Prove final compatibility and unattended recovery
+
+Type: Validation Task
+Status: DONE
+Requirement: R125
+
+Goal:
+Close R125 using the approved evidence waiver and existing compatibility, natural-interruption, defect-fix, and deterministic verification evidence while recording the unobserved post-fix unattended cycle as accepted residual uncertainty.
+
+Requirements:
+- Preserve the 24–25 September natural interruption attempts as evidence that waiting, reset scheduling, and fresh-attempt claiming occurred and exposed the unrelated pending-proposal resume gate.
+- Validate the diagnosed gate removal through the existing focused regression suite, compilation, installed CLI compatibility, and privacy checks.
+- Record the Product Director evidence waiver and the absence of a successful post-fix naturally occurring unattended production cycle in terminal implementation evidence.
+
+Constraints:
+- Do not claim that a successful post-fix naturally occurring unattended production cycle occurred.
+- Do not reload the supervisor, recover runtime state, invoke the OpenAI API, fabricate an outage, deploy, publish, commit, or push under this task.
+- Preserve bounded privacy-safe evidence and all existing governance gates.
+
+Validation:
+- Canonical evidence identifies the two natural interruption attempts, diagnosed resume-gate defect, implemented fix, and focused passing verification.
+- Terminal evidence explicitly states that the successful post-fix unattended production cycle was not observed and is accepted residual uncertainty.
+- No unsupported production success, supervisor reload, runtime recovery, API invocation, fabricated outage, deployment, publication, commit, or push is claimed.
+
+## Task 436: Decide R117 context-intervention evidence sufficiency
+
+Type: Validation Task
+Status: DONE
+Requirement: R117
+
+Goal:
+Determine whether retained R116 evidence is sufficient to justify exactly one minimal context intervention, or whether R117 should close with no architecture change.
+
+Requirements:
+- Reconstruct the R116 baseline, candidate, run-window, quality, guardrail, attribution, and uncertainty evidence from canonical records.
+- Define and apply explicit sufficiency thresholds covering quality non-regression, guardrails, attribution confidence, representative scope, and measurable benefit.
+- Return one typed outcome: NO_INTERVENTION, MORE_EVIDENCE_REQUIRED, or one named minimal deterministic intervention; compare all listed component families without pre-authorizing any of them.
+- Obtain focused read-only OS Learning and architecture findings where they materially test the evidence or system boundary.
+
+Constraints:
+- Read-only evidence work only; do not change context composition, prompts, tools, models, routing, capability markers, or application behavior.
+- Do not invoke the OpenAI API or Agents SDK, fabricate measurements, infer unavailable Codex token counts, or treat efficiency alone as sufficient.
+- Keep evidence privacy-safe, attributable, bounded, and linked to canonical hashes and run identifiers.
+
+Validation:
+- The decision cites exact R116 run/evaluation identifiers, hashes, metrics, unavailable signals, and confidence limits.
+- An independent reproduction from the same bounded evidence reaches the same classification.
+- A no-change outcome is explicitly accepted when thresholds are not met.
+
+## Task 437: Apply the smallest evidence-backed context decision
+
+Type: Feature Task
+Status: DONE
+Requirement: R117
+
+Goal:
+Implement exactly the minimal deterministic intervention selected by Task 436, or record and enforce the evidence-backed decision to make no context change.
+
+Requirements:
+- If Task 436 selects NO_INTERVENTION or MORE_EVIDENCE_REQUIRED, make no context-architecture change and persist only a privacy-safe decision/evidence artifact.
+- If Task 436 selects an intervention, bind it to the exact role, mode, target, source hashes, selected canonical context, omissions, bounded expansion references, and capability version.
+- Keep canonical requirements, tasks, memory, rules, and source documents authoritative; fail closed on stale hashes, missing required context, or unsupported expansion.
+- Add focused deterministic tests for the selected delta and its no-change/fail-closed boundaries.
+
+Constraints:
+- Task 436 is a hard prerequisite and may authorize at most one narrow intervention.
+- Do not build a general context platform, alter canonical truth, expand model/tool authority, change prompts or routing autonomously, or introduce API dependence.
+- Preserve existing context behavior unless an exact evidence-backed delta is selected; all derived artifacts remain disposable and hash-linked.
+
+Validation:
+- Repository changes match exactly one Task 436 outcome and contain no unselected context components.
+- Legacy/default context behavior remains compatible outside the selected scope.
+- The no-intervention path produces no application or context-composition changes.
+
+## Task 438: Validate R117 quality and context-preservation evidence
+
+Type: Validation Task
+Status: DONE
+Requirement: R117
+
+Goal:
+Prove that the selected R117 outcome preserves required context, quality, guardrails, authority, privacy, and bounded expansion behavior.
+
+Requirements:
+- Run deterministic and retained-evidence comparisons against the exact Task 436 baseline and selected outcome.
+- For an implemented intervention, prove omitted context is unnecessary, required context remains reachable, expansion is bounded, hashes detect drift, and quality/guardrails do not regress.
+- For a no-change outcome, prove no context behavior or capability marker changed and document the unmet sufficiency thresholds.
+- Report unavailable or inconclusive measures explicitly.
+
+Constraints:
+- Do not accept token or latency reduction at the cost of quality, grounding, governance, privacy, or guardrails.
+- Do not fabricate host-managed prompt or token measurements and do not use unavailable telemetry as positive evidence.
+- Verification must be reproducible without OpenAI API billing.
+
+Validation:
+- Focused tests and quality/guardrail checks pass for the exact selected outcome.
+- Evidence distinguishes measured facts, assumptions, unavailable signals, and residual uncertainty.
+- Privacy and public-content checks report no prompts, transcripts, hidden reasoning, credentials, private paths, or unbounded context artifacts.
+
+## Task 439: Reconcile R117 capability and learning outcome
+
+Type: Validation Task
+Status: DONE
+Requirement: R117
+
+Goal:
+Reconcile the R117 outcome and capability state truthfully so later learning cycles can reuse the evidence without treating derived context as product truth.
+
+Requirements:
+- Record the exact selected outcome, evidence identifiers, source hashes, tests, omissions, residual uncertainty, and whether any capability marker changed.
+- Increment a capability marker/version only when a measurable implemented intervention passed Task 438; otherwise preserve the current marker and record NO_INTERVENTION or MORE_EVIDENCE_REQUIRED.
+- Document the bounded expansion path and operator implications when an intervention exists, or the future evidence needed when it does not.
+- Close R117 only from attributable terminal implementation evidence covering Tasks 436–439.
+
+Constraints:
+- Do not claim an intervention, capability increment, or optimisation benefit that the evidence does not support.
+- Do not deploy, publish, commit, push, invoke API mode, or automatically promote broader context behavior.
+- Preserve complete R116/R117 lineage and append-only canonical history.
+
+Validation:
+- Canonical requirement/task state matches the actual intervention or no-change outcome.
+- History contains no fabricated improvement, hidden context, or unsupported capability claim.
+- A later OS-learning cycle can identify exactly what changed, what did not, and why.
+
+## Task 440: Define the legacy Task 0 reconciliation contract
+
+Type: Validation Task
+Status: DONE
+Requirement: R124
+
+Goal:
+Lock the exact deterministic eligibility, evidence, preservation, state, idempotency, and history contract before adding a reconciliation mutation.
+
+Requirements:
+- Inspect the existing task parser, writer, next-action selection, proposal validation, implementation-evidence path, and representative legacy Task 0 shape.
+- Define a verified legacy predicate limited to task number 0 with unresolved canonical requirement links and attributable evidence that the scaffold validation purpose is completed or superseded.
+- Select a backward-compatible controller-owned terminal representation that preserves task number, title, body, requirement links, ordering, and historical evidence.
+- Specify exact rejection rules for new arbitrary Task 0 creation, genuine active work, missing evidence, known-requirement tasks, unsupported mutations, and direct ordinary completion.
+
+Constraints:
+- Read-only contract work only; do not reconcile or mutate any canonical task in this task.
+- Do not create R0, relink, delete, renumber, or broaden ordinary task status semantics.
+- Use a repository-local representative fixture; do not edit the Career Coach application or project.
+
+Validation:
+- The contract maps every R124 acceptance criterion to a deterministic predicate, transition, preserved field, rejection, history event, or test.
+- Focused architecture review confirms one controller authority, an idempotent mutation boundary, and no general task-deletion capability.
+- The selected representation remains load-compatible with normal positive-number tasks and historical files.
+
+## Task 441: Implement governed legacy Task 0 reconciliation
+
+Type: Feature Task
+Status: DONE
+Requirement: R124
+
+Goal:
+Add one deterministic controller-owned operation that reconciles only verified legacy Task 0 records and excludes them from executable next-action selection without destroying their canonical content.
+
+Requirements:
+- Add the approved terminal legacy representation and compatible parser/writer behavior while preserving the original record fields and order.
+- Implement a governed reconciliation operation requiring the exact project, Task 0 identity, explicit reason, attributable validation evidence, current source hashes, and eligible canonical state.
+- Append a privacy-safe history event recording actor, stable task identity, reason, evidence references or hashes, before/after state, and idempotency identity.
+- Make next-action and executable-task selection ignore only successfully reconciled legacy records while leaving inspection available.
+- Expose the operation through the existing deterministic controller/MCP boundary with appropriate validation and risk classification.
+
+Constraints:
+- Do not enable general deletion, renumbering, arbitrary zero-number creation, PM task completion, or mutation of normal tasks.
+- Do not bypass claims, approvals, source-state checks, append-only history, or one-active-requirement behavior.
+- Do not change executor routing, API billing, deployment, publication, or external project state.
+
+Validation:
+- A valid request preserves the full original legacy record, appends one attributable history event, and is idempotent on replay.
+- Stale hashes, missing or unrecognized evidence, mismatched task identity, genuine active work, known requirement links, and unsupported mutations fail closed without canonical changes.
+- Existing positive-number task planning, implementation claims, task completion evidence, PM proposals, and next-action behavior remain compatible.
+
+## Task 442: Validate legacy reconciliation end to end
+
+Type: Validation Task
+Status: DONE
+Requirement: R124
+
+Goal:
+Prove R124 removes the false Engineer recommendation for a Career Coach-shaped completed project while preserving governance and all normal workflow behavior.
+
+Requirements:
+- Create a regression fixture matching the relevant legacy Task 0 and missing R0 shape without containing private Career Coach data.
+- Exercise detection, evidence validation, reconciliation, idempotent replay, persistence reload, history attribution, inspection, and next-action selection end to end.
+- Verify the reconciled fixture returns an idle or decision-ready next action when no genuine work remains.
+- Cover negative cases for arbitrary Task 0 creation, unresolved active work, missing evidence, known requirement links, stale source state, direct completion, deletion, relinking, renumbering, and unrelated mutation.
+- Run focused controller, parser/writer, MCP, PM proposal, implementation-evidence, privacy, and regression checks.
+
+Constraints:
+- Do not edit or deploy the Career Coach application or its canonical project files.
+- Do not use the OpenAI API or Agents SDK, publish, commit, push, or perform external actions.
+- Do not mark R124 complete unless terminal implementation evidence covers Tasks 440–442 and accurately reports any unavailable checks.
+
+Validation:
+- The representative fixture no longer produces a false Engineer recommendation after governed reconciliation.
+- Every forbidden path fails closed and leaves the canonical task and history unchanged.
+- Focused tests, compilation, public-content, Markdown freshness, and diff checks pass or unrelated pre-existing failures are reported precisely.
+- Canonical history and terminal evidence identify exactly what was preserved, what changed, and why.
+
+## Task 443: Resume a waiting managed run after verified reset
+
+Type: Feature Task
+Status: DONE
+Requirement: R124
+
+Goal:
+Provide one exact Product Director-authorized controller operation that verifies post-reset Codex availability and atomically resumes the same eligible waiting managed implementation before its old retry-after, without duplicate logical runs or weakened safeguards.
+
+Requirements:
+- Add a describe/seal and execute boundary for one exact waiting run and approved requirement lineage; the executing action requires explicit Product Director approval.
+- At execution time perform a fresh supported App Server availability read and require healthy service, available=true, and no blocking usage windows.
+- Revalidate WAITING_FOR_EXECUTOR status, project/requirement/request/run identity, authorization lineage, current requirement and task hashes, ownership, task scope, absence of a live worker, and no ambiguous substantive-work terminal state.
+- Atomically supersede only the obsolete retry timing for that exact run, then reuse the normal compare-and-swap resume claim and launch path.
+- Append privacy-safe attributable events for approval, validation outcome, rescheduling, claim, and launch while preserving the original scheduled retry on every failed validation.
+- Make concurrent and repeated exact actions idempotent and return the existing current state after one successful claim or launch.
+- Expose the operation through the deterministic controller/MCP risk policy and add focused unit, concurrency, bridge, supervisor, and regression tests.
+
+Constraints:
+- Do not edit runtime JSON directly, create a second logical implementation run, change canonical requirement/task content during the action, or reuse stale authorization.
+- Do not consume reset credits, bypass fresh App Server evidence, resume genuine failures, replay ambiguous substantive work, or add a generic force-resume flag.
+- Preserve Tasks 440–442, existing managed-run history, one-active-run coordination, privacy-safe diagnostics, and normal scheduled retry behavior.
+- No Agents SDK/API billing, deployment, publication, commit, push, or unrelated executor-routing changes.
+
+Validation:
+- A verified available run launches at most one fresh worker attempt before its former retry-after and retains the same logical run, request, requirement, and task lineage.
+- Blocked/unavailable windows, App Server failure, stale hashes or authorization, changed status, live worker, mismatched identity, and ambiguous substantive-work evidence fail closed without changing retry timing or launching work.
+- Concurrent and repeated approvals produce no duplicate worker or logical run and return a deterministic idempotent result.
+- Focused continuity, control-plane, MCP, approval-policy, supervisor, compilation, diff, and relevant regression checks pass; unrelated failures are reported precisely.
+
+## Task 444: Freeze the v2 task-plan evidence contract and failure matrix
+
+Type: Validation Task
+Status: DONE
+Requirement: R126
+
+Goal:
+Define and prove the exact complete-history, target-lineage, mandatory-anchor, bounded-output, privacy, omission-metadata, versioning, compatibility, and fail-closed contract before changing production evidence selection.
+
+Requirements:
+- Map every R126 acceptance criterion to a deterministic selector rule, typed field, source availability outcome, capability version, or regression case.
+- Define exact target and multi-hop proposal/request/run/authorization lineage identity, mandatory-anchor precedence, newest-first fill order, stable timestamp tie-breaking, and exact R1-versus-R11 matching.
+- Define the behavior when anchors are missing, malformed, ambiguous, or exceed the 12-reference cap, including explicit unavailable or lineage-overflow outcomes.
+- Define privacy-safe relationship provenance and distinct total-source, scanned, relevant, relevant-omitted, lineage-omitted, source-truncated, payload-byte, and measurement-provenance fields.
+- Define v1/v2 read compatibility, immutable evidence-window separation, rollback boundary, and the rule that implementation completion is not operational adoption.
+
+Constraints:
+- Read-only contract work only; do not change production selection or capability markers in this task.
+- Do not rewrite R116, R117, canonical history, retained v1 artifacts, or existing baselines.
+- Do not add UI, prompt, model-routing, API, experiment, deployment, or publication scope.
+
+Validation:
+- A focused architecture check confirms one controller-owned selector authority, complete-history coverage before bounding, and fail-closed mandatory-lineage overflow.
+- The fixture matrix explicitly covers older-than-200 target events, more-than-12 newer target events, multi-hop lineage, malformed timestamps, deterministic ties, exact ID matching, privacy leakage, legacy loading, unavailable sources, and v1/v2 separation.
+- No acceptance criterion relies on raw history, model judgment, free-text omission claims, or retrospective v1 mutation.
+
+## Task 445: Implement complete-history mandatory-lineage evidence selection
+
+Type: Feature Task
+Status: DONE
+Requirement: R126
+
+Goal:
+Implement target-aware-newest-first.v2 so PM task-plan evidence evaluates complete canonical history, reserves provable mandatory target and authorization anchors, stays bounded and privacy-safe, and fails closed when its lineage contract cannot be satisfied.
+
+Requirements:
+- Replace the arbitrary newest-200 preselection for targeted task planning with a deterministic complete-history reverse scan or equivalent controller-owned index that proves full coverage.
+- Build exact target and multi-hop lineage closure across reviewed safe proposal, request, run, requirement, and authorization identities.
+- Reserve required latest approved authorization and linked request/source anchors before filling remaining reference slots newest-first with deterministic ordering.
+- Return at most 12 privacy-filtered references with typed safe relationship provenance and no raw event payload.
+- Fail closed with explicit source unavailability or lineage-overflow reasons when mandatory anchors cannot fit or be proven.
+- Emit decision-auditable source, scan, relevance, omission, lineage, truncation, payload-byte, and measurement-provenance metadata while preserving top-level source hashes and other source availability states.
+
+Constraints:
+- Keep authority in controller evidence code and preserve append-only canonical history.
+- Do not expose prompts, transcripts, tool output, leases, secrets, bearer values, email addresses, or private absolute paths.
+- Do not change non-task-plan PM selection, effective model/tool routing, UI, or external state.
+
+Validation:
+- Synthetic fixtures prove an exact target older than 200 events and an approval older than more than 12 newer target events are retained.
+- Mandatory-cap overflow, missing lineage, malformed identity, and ambiguous linkage fail closed without a partially authoritative packet.
+- Reference order, relationship provenance, omission metrics, and exact payload bytes are deterministic and reproducible.
+
+## Task 446: Isolate v2 capability measurement and preserve legacy evidence
+
+Type: Feature Task
+Status: DONE
+Requirement: R126
+
+Goal:
+Version the corrected task-plan evidence contract as a distinct comparable capability while preserving legacy packet readers, immutable v1 artifacts, and non-task-plan behavior.
+
+Requirements:
+- Publish selection policy target-aware-newest-first.v2 and increment only the PM task_plan capability marker.
+- Keep legacy and v1 PM evidence packets loadable through backward-compatible typed defaults without rewriting retained artifacts.
+- Prevent baseline, candidate, monitoring, and comparison utilities from pooling v1 and v2 capability windows.
+- Preserve all source availability states, top-level source hashes, and non-task-plan evidence behavior.
+- Expose enough privacy-safe version and measurement provenance for later five-run evaluation without claiming adoption.
+
+Constraints:
+- Do not retroactively relabel or mutate v1 runs, baselines, R116/R117 artifacts, or canonical history.
+- Do not start a live experiment, invoke Agents SDK/API billing, change the effective PM model, or automatically promote the candidate.
+- Rollback must be controller-owned by explicit policy/capability version, not a UI toggle.
+
+Validation:
+- Legacy/v1 fixtures deserialize unchanged and v2 fixtures carry the new policy and task-plan-only capability marker.
+- Comparison attempts across incompatible v1/v2 windows fail closed or explicitly rebaseline rather than pooling results.
+- Non-task-plan PM evidence and unavailable-source reporting remain unchanged.
+
+## Task 447: Validate R126 end to end without claiming adoption
+
+Type: Validation Task
+Status: DONE
+Requirement: R126
+
+Goal:
+Prove the corrected v2 evidence contract, privacy boundary, compatibility, failure behavior, and measurement isolation end to end while leaving operational adoption explicitly inconclusive.
+
+Requirements:
+- Exercise complete-history selection, mandatory-anchor retention, multi-hop lineage, newest-first fill, stable tie order, exact requirement matching, and bounded output through controller and PM evidence surfaces.
+- Cover older-than-200 target evidence, authorization eviction pressure, mandatory overflow, missing or malformed lineage, malformed timestamps, relevant-versus-unrelated omission counts, byte reproducibility, unavailable sources, and v1/v2 comparison isolation.
+- Verify raw prompts, transcripts, tool outputs, lease material, secrets, bearer strings, email addresses, and private absolute paths never enter references, metadata, history, or retained evidence.
+- Run focused PM evidence, PM contract, controller, system-learning, privacy, legacy compatibility, and regression checks, including the stale R117 semantic snapshot/reconstruction tests identified by architecture review.
+- Record that five compatible v2 operational runs remain required before any latency or adoption conclusion.
+
+Constraints:
+- Do not run a paid or live experiment, invoke API mode, deploy, publish, rewrite history, or change UI/model/tool routing.
+- Do not mark R116/R117 reopened or reinterpret v1 evidence.
+- Do not claim causal latency improvement, successful adoption, or operational threshold satisfaction from deterministic tests alone.
+
+Validation:
+- All focused and relevant regression tests pass, or unrelated pre-existing failures are reported precisely with no false completion claim.
+- A generated v2 R126 task-plan evidence packet is bounded, privacy-safe, deterministic, carries mandatory lineage, and exposes complete typed measurement provenance.
+- Canonical completion evidence states that implementation is verified but operational adoption remains pending five compatible v2 runs with 1.0 quality/guardrail/success, at least 50% byte reduction, and at least 20% median active-latency improvement with confounders disclosed.
+
+## Task 448: Freeze the project-lock ownership contract and nested-acquisition audit
+
+Type: Validation Task
+Status: DONE
+Requirement: R127
+
+Goal:
+Establish the exact controller-owned lock-composition contract and a complete, reviewable inventory of same-project nested acquisition paths before production behavior changes.
+
+Requirements:
+- Reproduce the retirement-approval self-deadlock with a deterministic time-bounded harness that fails clearly instead of hanging the suite.
+- Trace controller, workspace, storage, approval, retirement, reconciliation, and implementation-run call paths that may enter project_lock while the same project transaction is already active.
+- Classify lock-owning entry points, lock-free internal helpers, safe independent acquisitions, and unsafe nested acquisitions, including exception and cleanup paths.
+- Select and document one mechanism that supports same-project composition while retaining per-project cross-process flock exclusion, ownership clarity, atomic file updates, and deterministic release.
+- Map every R127 acceptance criterion and every audited unsafe path to an implementation change or validation case.
+
+Constraints:
+- Read-only contract and audit work only; do not change production lock behavior in this task.
+- Do not weaken, remove, force-release, poll, globalize, or replace the file lock with a process-only or thread-only safeguard.
+- Do not expand into distributed locking, database migration, UI, deployment, publication, or Agents SDK/API work.
+
+Validation:
+- The confirmed retirement path is reproduced under a bounded watchdog and identified at the exact second acquisition.
+- The audit lists every in-scope nested path with file/function ownership and its required remediation or proof of safety.
+- Architecture checks demonstrate that the selected mechanism handles nesting, concurrency, exceptions, and resource cleanup without weakening cross-process mutual exclusion.
+- The contract defines observable invariants and negative cases used by Tasks 449 and 450.
+
+## Task 449: Implement safe project-lock composition across controller transactions
+
+Type: Feature Task
+Status: DONE
+Requirement: R127
+
+Goal:
+Implement the approved lock-ownership contract so the confirmed retirement flow and every audited in-scope nested path complete safely without self-deadlocking.
+
+Requirements:
+- Add the selected controller-owned same-project lock-composition mechanism and make ownership, nesting depth or locked-helper boundaries explicit and auditable.
+- Update the retirement approval path so implementation-state validation occurs safely inside the existing project transaction without a second blocking acquisition.
+- Remediate every unsafe nested acquisition identified by Task 448 across controller, workspace, storage, reconciliation, and implementation-run paths.
+- Preserve cross-process flock exclusion, per-project isolation, atomic mutations, rollback, idempotency, proposal and implementation lineage, and append-only history.
+- Ensure outermost success and every exception path release the underlying lock and file descriptor exactly once without leaking ownership to later operations.
+- Document safe lock-owning and already-locked entry points close to the implementation boundary.
+
+Constraints:
+- Do not disable synchronization, use an unsafe thread-local-only bypass, add a broad global lock, delete lock files, force-unlock another owner, or rely on polling.
+- Do not change public workflow semantics, canonical product formats, unrelated executor routing, UI behavior, deployment, publication, or API billing.
+- Preserve unrelated worktree changes and keep edits bounded to R127.
+
+Validation:
+- Retirement proposal approval returns within the bounded test window and records one atomic retirement transition when valid.
+- Every audited same-process nested path completes without deadlock and retains the documented transaction boundary.
+- A competing process remains blocked until the outermost project transaction releases, then proceeds exactly once.
+- Injected exceptions leave canonical and runtime state consistent and permit a subsequent acquisition with no leaked ownership or descriptor.
+
+## Task 450: Validate deadlock removal, concurrency safety, and workflow compatibility
+
+Type: Validation Task
+Status: DONE
+Requirement: R127
+
+Goal:
+Prove R127 eliminates indefinite nested-lock hangs while preserving cross-process exclusion, failure atomicity, idempotency, resource cleanup, and existing workflow behavior.
+
+Requirements:
+- Exercise the confirmed retirement approval end to end with a hard timeout and verify a recurrence becomes a clear failure rather than a stuck test process.
+- Cover representative nested compositions, multiple nesting levels if supported, repeated/idempotent calls, exceptions at each acquisition depth, and subsequent reacquisition.
+- Run real multiprocess contention tests proving same-project serialization and independent-project concurrency without duplicate mutation or history.
+- Verify ordinary PM approvals, requirement and task mutations, implementation reconciliation, external-approval state, append-only history, and source-state checks remain compatible.
+- Run focused storage, workspace, controller, retirement, concurrency, resource-leak, compilation, and relevant broad unit checks; confirm broad discovery progresses beyond the formerly hanging retirement test.
+- Record the selected mechanism, audited paths, changed files, exact commands and results, unrelated failures, and any residual risk in terminal implementation evidence.
+
+Constraints:
+- Tests must use bounded waits and deterministic coordination; do not introduce flaky sleeps or leave child processes, locks, or descriptors behind.
+- Do not mark R127 complete if the confirmed path still hangs, cross-process exclusion weakens, rollback tears state, or an audited unsafe nested path remains unresolved.
+- Do not deploy, publish, commit, push, invoke API mode, or remediate unrelated pre-existing failures.
+
+Validation:
+- All R127-focused tests pass repeatedly within bounded time with no hanging process or leaked resource.
+- Concurrent same-project mutations serialize, different-project operations remain independent, and replay produces no duplicate canonical or history effects.
+- Broad unit discovery advances past the prior retirement-test stall; unrelated failures are reported precisely with their separation from R127.
+- Canonical evidence links Tasks 448-450 to the approved R127 authorization and accurately states what was proven and any remaining limitations.
+
+## Task 451: Validate the R128 context architecture and rendered operator experience
+
+Type: Validation Task
+Status: DONE
+Requirement: R128
+
+Goal:
+Freeze the product journey, trust boundaries and architecture for context packages before application implementation begins.
+
+Requirements:
+- Audit existing R112-R117 and R126 telemetry, evidence-selection, context attribution, workflow and UI surfaces to produce a functionality-preservation map.
+- Define the ContextPackage trust model, source precedence, privacy classes, mandatory lineage, compatibility, lifecycle, derived-state boundary, context-budget and bounded-expansion invariants at architecture level.
+- Render desktop and mobile mockups covering context overview, package detail, provenance, budget, cache reuse, exclusions, conflict/stale state, expansion history, unavailable evidence and failure states.
+- Show where the operator can understand savings and quality evidence without exposing unnecessary raw context or implying complete host-prompt visibility.
+- Obtain explicit Product Director approval of the rendered mockups and preservation map before any application-surface implementation begins.
+
+Constraints:
+- Validation and artifacts only; do not implement the application surface or production context engine in this task.
+- Preserve all existing workflow, Operations, requirement, Delivery and approval behavior in the preservation map.
+- Do not select a hosted vector database, invoke API mode, download models, expose private content or authorize production routing changes.
+
+Validation:
+- Architecture review confirms authority, privacy, invalidation, fail-closed and compatibility boundaries.
+- Experience and UI review cover the complete desktop/mobile state set and ensure provenance, exclusions and uncertainty remain understandable.
+- Rendered artifacts and the preservation map are inspectable in the repository and explicitly approved by the Product Director.
+
+## Task 452: Implement the versioned ContextPackage contract and deterministic assembly
+
+Type: Feature Task
+Status: DONE
+Requirement: R128
+
+Goal:
+Create the controller-owned package manifest and deterministic assembly boundary that all later retrieval and reuse depend on.
+
+Requirements:
+- Define versioned package, source-reference, exclusion, provenance, privacy, freshness, budget, conflict, expansion and compatibility records bound to project, requirement, task, role, mode, capability and source hashes.
+- Implement deterministic source precedence, mandatory-lineage reservation, stable ordering, explicit unavailable states and fail-closed budget overflow.
+- Keep canonical Markdown and controller evidence authoritative while packages remain derived, reproducible and namespace-isolated.
+- Emit attributable size units and named OS contribution measurements without inventing tokens or full-prompt coverage.
+
+Constraints:
+- Do not store prompts, hidden reasoning, credentials, lease tokens or unrelated private content.
+- Do not change executor selection or make package generation authoritative over canonical sources.
+- Maintain backward compatibility with existing R112-R117 observations and evidence packets.
+
+Validation:
+- Round-trip and schema tests cover legacy loading, identity, provenance, unavailable fields and compatibility changes.
+- Adversarial tests cover missing anchors, precedence conflict, privacy mismatch, stale sources and budget overflow.
+- Repeated assembly from identical inputs produces the same identity and ordering.
+
+## Task 453: Build the rebuildable project context index and exact graph-aware retrieval
+
+Type: Feature Task
+Status: DONE
+Requirement: R128
+
+Goal:
+Provide trustworthy local discovery of relevant canonical and repository evidence without making the index a source of truth.
+
+Requirements:
+- Index approved canonical product sources, safe implementation evidence, tests, repository symbols and dependency relationships with stable source identity and content hashes.
+- Implement exact and relationship-aware retrieval for role, mode and work identities, including mandatory target and authorization lineage.
+- Make index construction incremental and rebuildable, with missing, corrupt, stale and incompatible states reported explicitly.
+- Enforce project, repository, visibility and privacy namespace isolation at ingestion and query time.
+
+Constraints:
+- Derived index records cannot override source content or approvals.
+- Do not require semantic embeddings for minimum functionality.
+- Do not copy private project material into public project artifacts or cross-project results.
+
+Validation:
+- Tests cover rebuild equivalence, incremental updates, deleted/moved sources, symbol/dependency changes, corruption and stale generations.
+- Cross-project and privacy-isolation tests prove no unauthorized retrieval.
+- Representative PM, Architect, Engineer and QA queries retain required lineage and relevant sources deterministically.
+
+## Task 454: Add content-addressed reuse, invalidation and conflict-safe deduplication
+
+Type: Feature Task
+Status: DONE
+Requirement: R128
+
+Goal:
+Reuse unchanged context safely while invalidating every package affected by source, policy, capability or privacy change.
+
+Requirements:
+- Key packages and safe derived summaries by complete source, selection-policy, capability, compatibility and privacy fingerprints.
+- Implement incremental invalidation and explainable cache-hit, miss and bypass reasons.
+- Deduplicate overlapping instructions and evidence while retaining authoritative precedence, contradictions, supersession and mandatory anchors.
+- Prevent cache reuse across incompatible projects, roles, modes, policies, privacy classes or stale approvals.
+
+Constraints:
+- Caches are derived and disposable; deletion or corruption cannot damage canonical state.
+- Never reuse summaries when the underlying source, policy or authority changed.
+- Do not hide contradictory evidence to improve compression.
+
+Validation:
+- Tests cover exact reuse, every invalidation dimension, collisions, corrupt entries, concurrent readers/builders and safe rebuild.
+- Conflict fixtures preserve both authoritative resolution and visible contrary evidence.
+- Measurements distinguish reused bytes, newly assembled bytes and unavailable token/cache telemetry.
+
+## Task 455: Add optional local semantic retrieval and bounded context expansion
+
+Type: Feature Task
+Status: DONE
+Requirement: R128
+
+Goal:
+Improve discovery beyond exact relationships while keeping semantic assistance local, attributable, optional and safely bounded.
+
+Requirements:
+- Add a replaceable local semantic retrieval/reranking adapter whose results retain source identity, score semantics, model/profile fingerprint and privacy namespace.
+- Combine semantic candidates with deterministic mandatory and graph-aware selection without allowing similarity to outrank active authority or constraints.
+- Support typed insufficient-context feedback and bounded expansion rounds that record reason, added evidence, budget effect and lineage.
+- Fail back to exact and graph-aware retrieval when the semantic runtime is unavailable, incompatible or below confidence.
+
+Constraints:
+- No automatic model download, API execution, public serving or cross-project embedding store.
+- Semantic results remain untrusted candidates and cannot establish product truth.
+- Prevent unlimited cumulative context and repeated expansion loops.
+
+Validation:
+- Real local validation runs only against an already available approved profile; deterministic mocks cover absence and drift.
+- Tests cover low-confidence results, adversarial similarity, namespace isolation, bounded rounds and deterministic fallback.
+- Expansion improves approved fixtures without losing mandatory evidence or breaking budgets.
+
+## Task 456: Implement the approved context transparency surface
+
+Type: Feature Task
+Status: DONE
+Requirement: R128
+
+Goal:
+Expose package composition, provenance, reuse, budgets, omissions, conflicts and expansion to operators using the approved mockups.
+
+Requirements:
+- Implement every approved desktop and mobile route/state from Task 451.
+- Show role/mode/work identity, package freshness, source categories, privacy-safe provenance, budget use, cache behavior, exclusions, conflicts, expansion history and evidence availability.
+- Explain measured OS contributions separately from unknown host-managed context and distinguish bytes, characters and tokens correctly.
+- Keep diagnostics bounded and prevent raw private context, credentials, prompts, hidden reasoning or lease data from rendering.
+
+Constraints:
+- Do not begin until Task 451 mockups and preservation map receive explicit Product Director approval.
+- Preserve mapped existing navigation, Operations, Delivery, approval and accessibility behavior.
+- The UI is a projection of controller-owned state and cannot independently assemble, mutate or approve context.
+
+Validation:
+- Page-by-page and state-by-state comparison matches the approved desktop/mobile mockups.
+- Accessibility, responsive layout, empty/error/stale/conflict and privacy-redaction checks pass.
+- Functionality-preservation mapping proves every retained behavior remains reachable.
+
+## Task 457: Validate context efficiency, quality and safe adoption end to end
+
+Type: Validation Task
+Status: DONE
+Requirement: R128
+
+Goal:
+Prove the context engine is reliable and determine whether it improves successful quality-controlled workflows without overclaiming unavailable evidence.
+
+Requirements:
+- Run representative PM, Architect, Engineer, QA and OS Learning package scenarios across exact, graph, cached, semantic-unavailable and expansion paths.
+- Compare baseline and candidate success, deterministic quality, guardrails, retries, latency, measured context bytes, available token/cache evidence and downstream rework using compatible capability windows.
+- Exercise privacy isolation, stale sources, corrupt index/cache, required-lineage overflow, telemetry loss, process interruption, concurrency and rebuild recovery.
+- Document whether the result is adopted, rejected or inconclusive under explicit minimum evidence and falsification rules; reduced bytes alone cannot cause adoption.
+- Verify no regression to canonical workflow, approvals, executor authority, R107-R117 learning evidence or R126 lineage behavior.
+
+Constraints:
+- Do not invent token, cost, cache or prompt-coverage values and do not pool incompatible observation windows.
+- Do not change production routing, prompts, permissions, models, deploy or publish as part of validation.
+- Report unrelated broad-suite failures separately.
+
+Validation:
+- Focused contract, index, cache, retrieval, privacy, UI and integration suites pass.
+- Comparable evidence supports the exact terminal adoption decision, or the requirement records an honest insufficient-evidence boundary.
+- Canonical implementation evidence lists changed files, tests, mockup fidelity, measurement limitations and residual risks.
+
+## Task 458: Validate the R129 local-intelligence architecture and rendered operator experience
+
+Type: Validation Task
+Status: DONE
+Requirement: R129
+
+Goal:
+Freeze the trust model, capability taxonomy, available-local-profile boundary and complete operator journey before application implementation.
+
+Requirements:
+- Audit R120 executor behavior, R128 context packages and existing Operations surfaces into a functionality-preservation map.
+- Define controller authority, model/profile identity, capability evidence, privacy, hardware state, shadow evaluation, eligibility, drift, suspension, fallback and no-ping-pong invariants.
+- Inspect only already-available compatible local runtimes and profiles; represent unavailable profiles explicitly and select no download-dependent baseline.
+- Render desktop and mobile mockups covering capability matrix, profile detail, task capability evidence, resource pressure, drift/suspension, routing eligibility, fallback reasons, unavailable runtime and insufficient-evidence states.
+- Obtain explicit Product Director approval of the rendered mockups, architecture and preservation map before implementing the operator-visible application surface.
+
+Constraints:
+- Validation and artifacts only; do not implement the application surface or production routing.
+- Do not download models, accept licences, expand storage, invoke API mode, expose services or disclose private prompts.
+- Preserve existing executor, approval, lease, routing and Operations behavior in the preservation map.
+
+Validation:
+- Architecture review confirms authority, privacy, resource, eligibility and fail-closed boundaries.
+- Rendered desktop/mobile artifacts cover all named states and are inspectable in the repository.
+- Product Director explicitly approves the rendered artifacts and preservation map.
+
+## Task 459: Implement versioned local model, hardware and capability contracts
+
+Type: Feature Task
+Status: DONE
+Requirement: R129
+
+Goal:
+Create controller-owned, machine-aware but non-canonical contracts for local profiles, hardware capacity and bounded task capabilities.
+
+Requirements:
+- Define stable provider, model, version, quantisation, context, schema/tool support, privacy and hardware identities.
+- Define task capability profiles for the approved task taxonomy with permissions, tools, context ceilings and risk limits.
+- Discover local hardware and already-installed runtime availability without making machine-specific observations canonical product truth.
+- Represent unavailable, incompatible, unlicensed, stale and changed profiles explicitly.
+
+Constraints:
+- Profiles cannot expand their own permissions, tools, context or model scope.
+- Do not download or run unapproved models, expose a service, or replace canonical requirements and controller evidence.
+- Remain compatible with R120 Executor and ExecutionManager interfaces.
+
+Validation:
+- Schema and round-trip tests cover identity, version changes, unavailable fields and legacy compatibility.
+- Hardware fixtures cover supported Apple silicon, missing runtime, memory pressure and incompatible profiles.
+- Privacy and namespace tests prevent cross-project or public exposure of private model evidence.
+
+## Task 460: Build quality-controlled shadow evaluation and successful-outcome economics
+
+Type: Feature Task
+Status: DONE
+Requirement: R129
+
+Goal:
+Measure which local profile can complete each bounded task type without using nominal model size or raw request price as eligibility evidence.
+
+Requirements:
+- Build deterministic fixtures and shadow-evaluation records for schema validity, groundedness, tests, quality, guardrails, latency, memory, corrections, escalation, rework and measurable cost per successful outcome.
+- Bind results to exact profile, capability, context-policy and evaluator versions with attributable provenance.
+- Define sufficient-evidence thresholds, incompatible-window rules and explicit inconclusive outcomes.
+- Keep real local execution limited to already-available approved profiles and support a no-runtime evidence path.
+
+Constraints:
+- Shadow results cannot authorize production routing on their own.
+- Do not invent unavailable token, energy or monetary measurements or pool incompatible capability windows.
+- Avoid storing prompts, hidden reasoning, credentials or unrelated private content.
+
+Validation:
+- Deterministic success, failure, correction, escalation, drift and telemetry-loss fixtures pass.
+- Repeated evaluation is reproducible and version changes invalidate comparability.
+- A cheap but low-quality or high-rework profile is not marked eligible.
+
+## Task 461: Add bounded local resource coordination and warm-profile lifecycle
+
+Type: Feature Task
+Status: DONE
+Requirement: R129
+
+Goal:
+Coordinate local model loading and concurrency within measured hardware limits without destabilising the host or making runtime state canonical.
+
+Requirements:
+- Implement bounded concurrency, admission, warm reuse, idle unload and resource-pressure suspension around approved local profiles.
+- Use measured memory and runtime availability with deterministic safety margins and explicit degraded/unavailable states.
+- Preserve exact work identity and cleanup across cancellation, failure and process restart.
+- Expose privacy-safe resource observations for evidence and operator projection.
+
+Constraints:
+- No automatic model downloads, licence acceptance, storage expansion, public/LAN binding or unbounded parallel loading.
+- Machine state remains derived and rebuildable.
+- Resource coordination cannot weaken executor leases, approvals or task scope.
+
+Validation:
+- Tests cover concurrent admission, pressure, unload, crash recovery, stale observations and unavailable runtime.
+- No workload starts when declared capacity or profile compatibility is insufficient.
+- Warm reuse cannot cross incompatible profile, privacy or capability identities.
+
+## Task 462: Integrate evidence-qualified eligibility, drift suspension and typed fallback
+
+Type: Feature Task
+Status: DONE
+Requirement: R129
+
+Goal:
+Expose only sufficiently evidenced local capabilities to ExecutionManager while preserving deterministic and Codex fallback without ping-pong routing.
+
+Requirements:
+- Derive eligibility from compatible successful-outcome evidence, guardrails, freshness and current resource availability.
+- Automatically suspend or demote eligibility after material quality, safety, reliability, profile or hardware drift.
+- Record one typed concrete reason for local selection, bypass, escalation and terminal fallback.
+- Prevent repeated tier oscillation and preserve deterministic/Codex paths when local evidence is insufficient.
+
+Constraints:
+- Do not change production routing policy or autonomously promote a profile as part of this task.
+- Eligibility cannot override risk, permission, tool, privacy, context or approval boundaries.
+- Preserve R120 executor contracts and R128 context-package identity.
+
+Validation:
+- Routing fixtures cover eligible, insufficient evidence, regression, drift, pressure, unavailable runtime and no-ping-pong fallback.
+- Concurrent updates are atomic and idempotent.
+- Local failure never removes the authorized deterministic or Codex recovery path.
+
+## Task 463: Implement the approved local-intelligence capability surface
+
+Type: Feature Task
+Status: DONE
+Requirement: R129
+
+Goal:
+Implement the Task 458-approved capability matrix and diagnostic states as a privacy-safe read-only controller projection.
+
+Requirements:
+- Implement every approved desktop/mobile route and state for profile capability, evidence sufficiency, drift, resource pressure, routing eligibility and fallback reasons.
+- Separate measured successful-outcome economics from unavailable or estimated values.
+- Keep raw private prompts, credentials, hidden reasoning, lease data and unrestricted runtime controls out of the UI.
+- Preserve mapped Operations navigation, accessibility and existing behavior.
+
+Constraints:
+- Do not begin until the Product Director approves Task 458 rendered artifacts and preservation map.
+- The UI cannot independently download, load, promote, route, approve or mutate model capability.
+- Do not imply eligibility or savings when evidence is insufficient.
+
+Validation:
+- Page-by-page and state-by-state desktop/mobile comparison matches the approved mockups.
+- Accessibility, responsive, empty, unavailable, stale, drift, pressure and privacy-redaction checks pass.
+- The preservation map confirms all retained behavior remains reachable.
+
+## Task 464: Validate R129 safety, economics and adoption end to end
+
+Type: Validation Task
+Status: DONE
+Requirement: R129
+
+Goal:
+Prove the local-intelligence fabric is reliable and record an adopt, reject or inconclusive decision without overclaiming economic benefit.
+
+Requirements:
+- Exercise approved task types across available local, unavailable local, deterministic and Codex fallback paths.
+- Compare compatible windows using success, deterministic quality, guardrails, latency, memory pressure, corrections, escalation, rework and measurable cost per successful outcome.
+- Test profile/model change, hardware drift, corrupt evidence, telemetry loss, interruption, concurrency, privacy isolation and rebuild recovery.
+- Document the exact adoption decision, minimum evidence, limitations and residual risks.
+
+Constraints:
+- No production routing change, model download, licence acceptance, API mode, deployment, publication or autonomous promotion.
+- Do not treat latency, bytes or nominal cost alone as successful economics.
+- Report unrelated broad-suite failures separately.
+
+Validation:
+- Focused contract, evaluation, resource, routing, privacy, UI and integration suites pass.
+- Real local validation runs only when an already-installed approved profile is available; otherwise the explicit unavailable path is the valid result.
+- Canonical evidence lists changed files, mockup fidelity, tests, measurement limits and the justified terminal decision.
+
+## Task 465: Reconcile verified obsolete continuity before R129 handoff
+
+Type: Feature Task
+Status: DONE
+Requirement: R129
+
+Goal:
+Remove the obsolete R124 managed-continuity blocker through a narrow controller-owned reconciliation, then restore a single authorized R129 implementation handoff without changing immutable terminal history.
+
+Requirements:
+- Under the project lock, identify a NEEDS_INSPECTION continuity run only through its exact queue_request_id and immutable first codex_work_resolved terminal event.
+- Require the first terminal outcome to be COMPLETED and require a matching completed controller implementation/evidence run for the same requirement and recorded terminal implementation_run_id.
+- Require no live worker and no substantive unmatched continuity output before transition.
+- Move only the verified obsolete continuity record to terminal SUPERSEDED state while preserving its original run and controller lineage; append privacy-safe replacement lineage and the first-terminal event identity.
+- Make reconciliation and history repair idempotent, concurrency-safe and recoverable after partial writes.
+- After reconciliation, repair the prepared R129 handoff or create one fresh retry using the approved amendment authorization and a new retry identity, with no duplicate logical or controller run.
+
+Constraints:
+- Preserve the queue request's immutable first terminal outcome and do not reopen or rewrite R124.
+- Do not directly edit runtime JSON or add a general force-close mechanism.
+- Fail closed for missing or mismatched request, requirement, controller run, implementation evidence, source state, live-worker state, substantive output or ambiguous lineage.
+- Preserve Tasks 458–464, existing approvals, source hashes, privacy boundaries and one-active-implementation invariant.
+- Do not invoke the Agents SDK, deploy, publish or change unrelated executor routing.
+
+Validation:
+- Reproduce and repair the exact stale R124-to-R129 blocking shape while preserving the completed queue outcome.
+- Verify replay, concurrent calls and partial-write recovery are exact-once and append at most one reconciliation event.
+- Verify mismatched requirement/run lineage, missing completion evidence, non-COMPLETED terminal states, live workers, substantive output and source drift all remain unchanged and blocked.
+- Verify a subsequent R129 handoff obtains one valid implementation authority and cannot create duplicate managed or controller runs.
+- Run focused controller, queue, continuity, implementation-worker and relevant regression tests.
+
+## Task 466: Recover unsupported managed-model rejection and resume R129 exactly once
+
+Type: Feature Task
+Status: DONE
+Requirement: R129
+
+Goal:
+Prevent unsupported Codex account/model selections from stranding managed work, terminally preserve the exact rejected R129 attempt, and restore one current authorized R129 retry without weakening the ambiguity gate.
+
+Requirements:
+- Preflight explicitly configured managed Codex models against the active account and installed client before spawning; use only a supported configured/default Codex-native model or fail closed.
+- Classify the exact account/model incompatibility as pre-execution only when an allowlisted structured diagnostic, zero input/output tokens, no item or command execution events, no completion output and no live worker agree; do not treat thread-start or terminal-error metadata alone as substantive implementation work.
+- Under the project lock, terminally reconcile the affected rejected R129 continuity attempt without claiming implementation completion, preserving its attempt, queue, authorization and history lineage with privacy-safe evidence.
+- Create at most one fresh retry with current requirement/task hashes, approved amendment authorization and a new retry identity; preserve exact-once queue and controller ownership.
+- Keep recovery atomic, idempotent, concurrency-safe and recoverable after partial writes; replay must be a no-op.
+- Fail closed for tokens, item or command events, completion output, unrecognised diagnostics, source drift, stale authorization, live workers, mismatched lineage or any ambiguity.
+
+Constraints:
+- Preserve Tasks 458–465, the existing conservative inspection behavior for arbitrary failures and all immutable terminal history.
+- Do not directly edit runtime JSON or create a general force-close, blind-replay or arbitrary model-fallback mechanism.
+- Remain Codex-native; do not invoke or silently fall back to the Agents SDK/API backend.
+- Do not download models, change production routing, deploy, publish, modify the Streamlit UI, or implement the R129 application surface before explicit Task 458 artifact approval.
+
+Validation:
+- Cover supported explicit model, compatible default model and fail-closed unsupported preflight paths.
+- Reproduce the exact zero-token unsupported-model shape with thread-start and terminal failure, and prove it is safely distinguished from item/command work, token use, completion output and unknown diagnostics.
+- Verify terminal attempt preservation, current-source retry issuance, exact-once idempotency, concurrency and partial-write recovery.
+- Verify stale hashes, stale authorization, live worker, mismatched lineage and ambiguous evidence leave the run unchanged and blocked.
+- Run focused executor-continuity, implementation-worker, controller, queue and relevant regression tests, then verify one fresh R129 handoff can proceed without a duplicate logical run.
+
+## Task 467: Validate the R130 architecture and rendered hybrid-graph operator experience
+
+Type: Validation Task
+Status: DONE
+Requirement: R130
+
+Goal:
+Materialise the reviewed controller-owned architecture and obtain Product Director approval of the complete desktop/mobile execution-graph experience before application-surface implementation.
+
+Requirements:
+- Document graph compiler, controller authority, node scheduler, checkpoint store, executor adapter, validator, mutation lane, terminal reconciliation and read-only projection boundaries.
+- Render desktop and mobile mockups covering graph overview, node detail, critical path, executor use, checkpoint reuse, escalation, waiting approval, partial failure, stale invalidation, cost and terminal outcome states.
+- Create a functionality-preservation map from R130 and existing Operations, context-package, local-intelligence, approval, lease and recovery behavior to every route and state.
+- Obtain explicit Product Director approval of the rendered mockups, architecture and preservation map before Task 473 begins.
+
+Constraints:
+- Preserve controller authority, exact approved R130 scope, one active requirement, implementation claims, approval gates, repository boundaries and external-action gates.
+- Do not create a second task system, allow executors to authorize graph scope, invoke Agents SDK/API mode, deploy, publish or widen permissions.
+- Treat model output as untrusted until node-specific validation succeeds; retain privacy-safe evidence only.
+- Artifacts and validation only; do not implement the application surface or enable production graph routing.
+- Place the future operator surface in deployment-console, not the legacy Streamlit dashboard.
+
+Validation:
+- Architecture review confirms controller ownership, single-authority lineage, privacy, exact-once mutation and fail-closed recovery boundaries.
+- Rendered desktop/mobile artifacts cover all named routes and states and are inspectable in the repository.
+- Product Director explicitly approves the artifacts and preservation map.
+
+## Task 468: Implement typed execution-graph contracts and deterministic compilation
+
+Type: Feature Task
+Status: DONE
+Requirement: R130
+
+Goal:
+Define a versioned, canonical-lineage-bound graph and compile known approved work patterns without creating new authority or scope.
+
+Requirements:
+- Define graph, node, dependency, input, output, risk, tool, schema, executor, validator, retry, escalation, resource budget and checkpoint contracts.
+- Bind every graph to exact project, requirement, task, authorization, source hashes, context-package policy and capability fingerprint.
+- Reject cycles, dangling dependencies, incomplete outputs, authority widening, unbounded decomposition and unsupported mutation ordering.
+- Provide deterministic compilers for approved known patterns and a bounded local-decomposition envelope whose output is accepted only after schema, completeness, lineage and risk validation.
+
+Constraints:
+- Preserve controller authority, exact approved R130 scope, one active requirement, implementation claims, approval gates, repository boundaries and external-action gates.
+- Do not create a second task system, allow executors to authorize graph scope, invoke Agents SDK/API mode, deploy, publish or widen permissions.
+- Treat model output as untrusted until node-specific validation succeeds; retain privacy-safe evidence only.
+- Compilation cannot create requirements, tasks, approvals, tools or repository scope.
+- Bounded local decomposition remains ineligible unless R129 evidence and every compiler guard pass.
+
+Validation:
+- Round-trip and compatibility tests cover every contract and version.
+- Fixtures reject cycles, incomplete decomposition, stale lineage, scope expansion and invalid mutation ordering.
+- Known-pattern compilation is deterministic and idempotent.
+
+## Task 469: Build content-addressed checkpoints and dependency revalidation
+
+Type: Feature Task
+Status: DONE
+Requirement: R130
+
+Goal:
+Reuse validated completed node outputs after restart or allowance recovery without reusing stale, incompatible or privacy-crossing evidence.
+
+Requirements:
+- Store privacy-safe content-addressed node outputs with graph, node, input, dependency, policy, validator, executor and source fingerprints.
+- Revalidate source state, policy, dependencies, privacy namespace and validator version before reuse.
+- Represent hit, miss, stale, invalid, corrupt and quarantined states with typed reasons.
+- Keep checkpoint storage rebuildable and separate from canonical product truth.
+
+Constraints:
+- Preserve controller authority, exact approved R130 scope, one active requirement, implementation claims, approval gates, repository boundaries and external-action gates.
+- Do not create a second task system, allow executors to authorize graph scope, invoke Agents SDK/API mode, deploy, publish or widen permissions.
+- Treat model output as untrusted until node-specific validation succeeds; retain privacy-safe evidence only.
+- Never persist prompts, hidden reasoning, credentials, lease tokens or unrestricted model output.
+- Checkpoint reuse cannot bypass a mutation receipt, approval or current implementation authority.
+
+Validation:
+- Restart, reset, compatible-reuse, stale-input, policy-change, dependency-change, corruption and cross-project isolation fixtures pass.
+- Replay is idempotent and invalid checkpoints remain unused with attributable reasons.
+
+## Task 470: Implement bounded graph scheduling and serialized mutation lanes
+
+Type: Feature Task
+Status: DONE
+Requirement: R130
+
+Goal:
+Run genuinely independent read-only nodes concurrently while serializing mutations and approval-bound work under explicit budgets.
+
+Requirements:
+- Schedule ready nodes by dependency state, critical path, resource budget, context budget and executor availability.
+- Run only independent read-only nodes concurrently with bounded workers and cancellation propagation.
+- Serialize repository, canonical-state, external-action and approval-bound nodes through controller-owned mutation lanes and idempotency identities.
+- Expose waiting, blocked, retryable, failed, cancelled and terminal node states without treating wait as failure.
+
+Constraints:
+- Preserve controller authority, exact approved R130 scope, one active requirement, implementation claims, approval gates, repository boundaries and external-action gates.
+- Do not create a second task system, allow executors to authorize graph scope, invoke Agents SDK/API mode, deploy, publish or widen permissions.
+- Treat model output as untrusted until node-specific validation succeeds; retain privacy-safe evidence only.
+- No simultaneous conflicting writers or implicit external action.
+- Scheduler state cannot supersede canonical task, claim, approval or implementation state.
+
+Validation:
+- Concurrency tests prove independent reads overlap while conflicting mutations never do.
+- Tests cover resource exhaustion, cancellation, approval waits, dependency failure, deadlock prevention and deterministic terminal ordering.
+
+## Task 471: Route and validate nodes through evidence-qualified hybrid executors
+
+Type: Feature Task
+Status: DONE
+Requirement: R130
+
+Goal:
+Select the lowest evidence-qualified executor per node and escalate only the insufficient node with its minimum necessary context.
+
+Requirements:
+- Adapt graph nodes to R120 ExecutionManager and R129 capability eligibility without giving executors controller authority.
+- Use R128 context packages per node and record bounded context, executor, validation, correction and escalation evidence.
+- Require node-specific schema, groundedness, tool, test and safety validators before accepting model output.
+- Prevent self-escalation, same-tier loops, tier ping-pong, duplicate side effects and authority widening.
+
+Constraints:
+- Preserve controller authority, exact approved R130 scope, one active requirement, implementation claims, approval gates, repository boundaries and external-action gates.
+- Do not create a second task system, allow executors to authorize graph scope, invoke Agents SDK/API mode, deploy, publish or widen permissions.
+- Treat model output as untrusted until node-specific validation succeeds; retain privacy-safe evidence only.
+- Production routing remains observation-gated until representative validation supports adoption.
+- An executor may return output or failure evidence but cannot mutate graph scope, policy, approvals or permissions.
+
+Validation:
+- Fixtures cover deterministic, local, Codex, unavailable, insufficient-evidence, invalid-output, correction and escalation paths.
+- Only the failed node and necessary context escalate; validated siblings are not repeated.
+- No-ping-pong and bounded-attempt invariants hold under concurrent updates.
+
+## Task 472: Add durable orchestration, interruption recovery and exact-once reconciliation
+
+Type: Feature Task
+Status: DONE
+Requirement: R130
+
+Goal:
+Resume graph execution safely after interruption and reconcile all node outcomes to one authoritative controller-owned workflow result.
+
+Requirements:
+- Persist rebuildable graph runtime state with one controller execution identity and exact requirement/task/implementation lineage.
+- Recover from process interruption, quota wait, executor loss and partial writes by revalidating checkpoints and current authority.
+- Commit mutation receipts and terminal graph reconciliation exactly once under the project lock.
+- Fail closed on ambiguous lineage, stale source state, live conflicting workers, unmatched output or terminal-state disagreement.
+
+Constraints:
+- Preserve controller authority, exact approved R130 scope, one active requirement, implementation claims, approval gates, repository boundaries and external-action gates.
+- Do not create a second task system, allow executors to authorize graph scope, invoke Agents SDK/API mode, deploy, publish or widen permissions.
+- Treat model output as untrusted until node-specific validation succeeds; retain privacy-safe evidence only.
+- Do not rewrite terminal history or infer completion from prose.
+- Graph completion cannot bypass record_implementation_evidence or produce a second authoritative outcome.
+
+Validation:
+- Crash-boundary, partial-write, replay, concurrent-resume, stale-claim and quota-reset fixtures pass.
+- Exactly one terminal outcome and at most one side effect per mutation identity are recorded.
+- Ambiguous or stale recovery remains blocked with privacy-safe evidence.
+
+## Task 473: Implement the approved hybrid execution graph web workspace
+
+Type: Feature Task
+Status: DONE
+Requirement: R130
+
+Goal:
+Implement the Task 467-approved read-only operator experience in the deployment web application.
+
+Requirements:
+- Implement every approved desktop/mobile route and state for graph progress, dependencies, critical path, executor use, checkpoints, escalation, budgets, failures and terminal reconciliation.
+- Expose a privacy-safe controller projection with typed unavailable, stale, waiting, blocked and insufficient-evidence states.
+- Preserve existing deployment-console navigation, accessibility, responsive behavior and mapped Operations functionality.
+- Keep approvals, routing changes, retries and mutations in their governed controller flows; the graph UI is not an independent authority.
+
+Constraints:
+- Preserve controller authority, exact approved R130 scope, one active requirement, implementation claims, approval gates, repository boundaries and external-action gates.
+- Do not create a second task system, allow executors to authorize graph scope, invoke Agents SDK/API mode, deploy, publish or widen permissions.
+- Treat model output as untrusted until node-specific validation succeeds; retain privacy-safe evidence only.
+- Do not begin until Task 467 artifacts are explicitly approved.
+- Do not implement this surface in Streamlit or expose secrets, prompts, hidden reasoning or lease tokens.
+
+Validation:
+- Page-by-page and state-by-state desktop/mobile comparison matches approved mockups.
+- Accessibility, responsive, privacy-redaction, empty, stale, partial-failure and unavailable-state tests pass.
+- The preservation map confirms every retained behavior remains reachable.
+
+## Task 474: Validate R130 reliability, economics and adoption end to end
+
+Type: Validation Task
+Status: DONE
+Requirement: R130
+
+Goal:
+Prove hybrid graphs reduce Codex work or repeated execution without quality, safety, latency or rework regression, then record an adopt, reject or inconclusive decision.
+
+Requirements:
+- Run representative deterministic, local, Codex and mixed graphs across success, partial failure, interruption, retry, escalation and recovery paths.
+- Compare compatible baselines using completed nodes reused, repeated work avoided, Codex executor use, latency, corrections, escalation, rework and available cost-per-success evidence.
+- Test cycles, incomplete decomposition, stale inputs, concurrent nodes, mutation ordering, corrupt checkpoints, privacy isolation and exact-once terminal reconciliation.
+- Document adoption scope, evidence limitations, residual risks, rollback boundary and any follow-up requirement.
+
+Constraints:
+- Preserve controller authority, exact approved R130 scope, one active requirement, implementation claims, approval gates, repository boundaries and external-action gates.
+- Do not create a second task system, allow executors to authorize graph scope, invoke Agents SDK/API mode, deploy, publish or widen permissions.
+- Treat model output as untrusted until node-specific validation succeeds; retain privacy-safe evidence only.
+- No deployment, public action, API mode or autonomous production promotion.
+- Do not infer unavailable token, price, energy or causal savings evidence.
+
+Validation:
+- Focused contract, compiler, checkpoint, scheduler, routing, recovery, privacy, web UI and integration suites pass.
+- Representative comparison demonstrates improvement or records an explicit inconclusive/reject result without overclaiming.
+- Canonical evidence lists files, tests, mockup fidelity, measurement limits and the justified terminal decision.
+
+## Task 475: Validate the rendered R138 private desktop and phone experience
+
+Type: Validation Task
+Status: DONE
+Requirement: R138
+
+Goal:
+Render and approve the exact production-route experience and preservation envelope before application or host implementation begins.
+
+Requirements:
+- Render the complete `/deployments/` experience at desktop and phone sizes, covering Deployment, Local intelligence, Execution graphs, node detail, exceptions, unavailable API, health failure and rollback-safe states.
+- Create a functionality-preservation map from the approved R122, R129, R130 and existing private-host behavior to every route and state; presentation may simplify but must not remove behavior.
+- Record privacy-safe identities for the source candidate, installed release, LaunchAgent, loopback health and private route without storing private hostnames or secrets.
+- Define exact preflight, promotion, rollback and post-switch checks and obtain explicit Product Director approval of the rendered mockups and preservation map before Tasks 476-478 begin.
+
+Constraints:
+- Preserve proposal 392d5032-1f26-48f2-a756-7ba74b9b0361 revision 1, controller authority, one active requirement and repository boundaries.
+- Keep the service loopback-bound and reachable only through the existing private Caddy/Tailscale boundary; add no public, router-forwarded or unauthenticated LAN exposure.
+- Do not change Hearth, Career Coach, Streamlit, unrelated routes, secrets, hosted data, graph routing authority or Agents SDK/API mode.
+- Treat installation, Caddy reload and release-pointer promotion as a separately approved exact external action.
+
+Validation:
+- Rendered desktop and mobile artifacts cover the core routes, navigation and primary success, unavailable, exception and recovery states.
+- Page-by-page and state-by-state comparison preserves the approved R130 interface and existing Operations behavior.
+- Product Director explicitly approves the rendered mockups and functionality-preservation map before application implementation.
+
+## Task 476: Prepare the production web-console release for private phone access
+
+Type: Feature Task
+Status: DONE
+Requirement: R138
+
+Goal:
+Create a versioned, self-contained release that serves the approved workspaces behind the existing private path.
+
+Requirements:
+- Package the production React build, narrow FastAPI surface and required runtime code from the exact validated source identity.
+- Ensure the production execution-graph endpoint returns a privacy-safe controller-read-only projection instead of 404 and fails closed when data is unavailable.
+- Keep Deployment, Local intelligence and Execution graphs reachable through explicit responsive navigation and stable private deep links.
+- Verify prefix routing, static assets, health, accessibility, mobile layout and absence of development-server dependencies.
+
+Constraints:
+- Preserve proposal 392d5032-1f26-48f2-a756-7ba74b9b0361 revision 1, controller authority, one active requirement and repository boundaries.
+- Keep the service loopback-bound and reachable only through the existing private Caddy/Tailscale boundary; add no public, router-forwarded or unauthenticated LAN exposure.
+- Do not change Hearth, Career Coach, Streamlit, unrelated routes, secrets, hosted data, graph routing authority or Agents SDK/API mode.
+- Treat installation, Caddy reload and release-pointer promotion as a separately approved exact external action.
+
+Validation:
+- Candidate runs on isolated loopback without replacing the current release.
+- Health, API, static asset, navigation, responsive and privacy-redaction checks pass.
+- Candidate content hash and rollback target are recorded.
+
+## Task 477: Install and promote the approved release through the private Mac route
+
+Type: Feature Task
+Status: DONE
+Requirement: R138
+
+Goal:
+After exact external-action approval, atomically install and promote the candidate without widening access or losing the previous release.
+
+Requirements:
+- Bind Product Director approval to the exact release identity, host action, route, preservation checks and rollback target immediately before mutation.
+- Install a new versioned release, validate configuration, update the atomic current pointer and restart the existing LaunchAgent.
+- Verify loopback health and the existing Caddy/Tailscale route before accepting promotion.
+- Restore the previous release when start, route or post-switch validation fails.
+
+Constraints:
+- Preserve proposal 392d5032-1f26-48f2-a756-7ba74b9b0361 revision 1, controller authority, one active requirement and repository boundaries.
+- Keep the service loopback-bound and reachable only through the existing private Caddy/Tailscale boundary; add no public, router-forwarded or unauthenticated LAN exposure.
+- Do not change Hearth, Career Coach, Streamlit, unrelated routes, secrets, hosted data, graph routing authority or Agents SDK/API mode.
+- Treat installation, Caddy reload and release-pointer promotion as a separately approved exact external action.
+
+Validation:
+- No host mutation occurs before exact external deployment approval.
+- The service reports the candidate identity and execution-graph API returns a bounded controller projection.
+- Hearth, Career Coach and other private routes remain healthy; rollback remains available.
+
+## Task 478: Verify authorised-phone, logout and reboot continuity
+
+Type: Validation Task
+Status: DONE
+Requirement: R138
+
+Goal:
+Prove the console is usable like Hearth from an authorised phone and survives normal Mac lifecycle events.
+
+Requirements:
+- Verify the private phone URL loads Deployment, Local intelligence and Execution graphs with responsive navigation, detail and exception states.
+- Verify availability after logout and reboot without Codex, VS Code, Terminal or a development server.
+- Record privacy-safe operator confirmation and attributable release evidence without private hostnames or device identities.
+- Confirm the prior release remains the rollback target and unrelated applications stay healthy.
+
+Constraints:
+- Preserve proposal 392d5032-1f26-48f2-a756-7ba74b9b0361 revision 1, controller authority, one active requirement and repository boundaries.
+- Keep the service loopback-bound and reachable only through the existing private Caddy/Tailscale boundary; add no public, router-forwarded or unauthenticated LAN exposure.
+- Do not change Hearth, Career Coach, Streamlit, unrelated routes, secrets, hosted data, graph routing authority or Agents SDK/API mode.
+- Treat installation, Caddy reload and release-pointer promotion as a separately approved exact external action.
+
+Validation:
+- Authorised-phone acceptance and post-reboot access pass through Tailscale.
+- Port 8765 remains loopback-only and temporary preview ports are absent.
+- Canonical evidence records release identity, preserved routes, checks and any operator-only reboot boundary.
+
+## Task 479: Validate the terminal-lineage reconciliation contract
+
+Type: Validation Task
+Status: DONE
+Requirement: R136
+
+Goal:
+Define and verify the exact typed rule that marks a diagnosis or specialist-review path satisfied without rewriting append-only history.
+
+Requirements:
+- Map diagnosis, originating request, specialist review, proposal, requirement, task and implementation identities across the exact R116/R126 lineage.
+- Define explicit consumed, satisfied and superseded outcomes and which immutable terminal evidence is required for each.
+- Define truthful next-action precedence when actionable work, eligible backlog, idle state, stale pointers or ambiguous lineage coexist.
+- Require reconciliation and duplicate prevention to run under the existing project-lock and idempotency boundaries.
+
+Constraints:
+- Preserve proposal 91f5cddf-ff11-4a36-9b5d-df9838413258 revision 1, controller authority, one active requirement and repository boundaries.
+- Do not rewrite historical requests, diagnoses, reviews, proposals, requirements, tasks, implementation evidence or append-only history.
+- Do not infer satisfaction from prose summaries, timestamps alone or title similarity.
+- No Agents SDK/API mode, UI redesign, deployment, publication or unrelated prioritisation changes.
+
+Validation:
+- A checked architecture contract covers exact identities, precedence, idempotency, concurrency, replay and crash-recovery behavior.
+- The exact R116/R126 lineage has an unambiguous expected terminal result.
+- Missing, mismatched and multiply-matching lineage cases are specified to fail closed without creating duplicate work.
+
+## Task 480: Implement typed terminal-state reconciliation in next-action routing
+
+Type: Feature Task
+Status: DONE
+Requirement: R136
+
+Goal:
+Return only genuinely actionable work after reconciling diagnosis, review, proposal, requirement, task and implementation terminal state.
+
+Requirements:
+- Add the minimum typed relationship or deterministic projection needed to record or derive that an exact diagnosis and specialist-review path has been consumed, satisfied or superseded.
+- Reconcile terminal lineage before selecting a next action and suppress only paths proven non-actionable by exact identities.
+- Return truthful eligible-backlog or idle guidance when no actionable workflow path remains.
+- Keep reconciliation atomic, idempotent and concurrency-safe under the controller-owned project lock, without duplicate requests, reviews, diagnoses or proposals.
+
+Constraints:
+- Preserve proposal 91f5cddf-ff11-4a36-9b5d-df9838413258 revision 1, controller authority, one active requirement and repository boundaries.
+- Preserve immutable source records and append-only evidence; add attributable derived evidence only when necessary.
+- Fail closed on stale source hashes, missing links, mismatched identities, concurrent changes or ambiguous terminal evidence.
+- No Agents SDK/API mode, UI redesign, deployment, publication, broad prioritisation changes or prose-based completion inference.
+
+Validation:
+- The exact completed R116/R126 lineage no longer resurfaces and the next action is truthful.
+- A genuinely unresolved diagnosis remains routable to its required specialist.
+- Repeated and concurrent calls are deterministic and create no duplicate logical work or history noise.
+
+## Task 481: Validate truthful next-action routing end to end
+
+Type: Validation Task
+Status: DONE
+Requirement: R136
+
+Goal:
+Prove terminal reconciliation removes stale completed paths without hiding unresolved work or weakening workflow safety.
+
+Requirements:
+- Cover completed, resolved, retired, superseded, partially completed, stale-pointer, missing-link, mismatched-identity and ambiguous-lineage cases.
+- Cover exact R116/R126 reproduction, a genuinely unresolved diagnosis, eligible backlog selection, truthful idle state and active-requirement precedence.
+- Exercise replay, concurrent calls, project-lock behavior, duplicate prevention, append-only evidence and crash-safe retry boundaries.
+- Run focused controller, MCP, PM-workflow and regression suites with API-backed execution disabled.
+
+Constraints:
+- Preserve proposal 91f5cddf-ff11-4a36-9b5d-df9838413258 revision 1 and all existing approval, implementation, privacy and external-action gates.
+- Do not mutate historical fixtures to manufacture a passing result or suppress unresolved work.
+- Do not claim unavailable implementation, QA, release, customer, analytics or experiment evidence.
+- No deployment, publication, Agents SDK/API mode or unrelated backlog changes.
+
+Validation:
+- Focused reconciliation and next-action suites pass, including exact R116/R126 regression fixtures.
+- Compile, canonical workflow, privacy/public-content and relevant existing regression checks pass.
+- Canonical evidence records changed files, exact tests, residual limitations and the truthful post-completion next action.
+
+## Task 482: Validate the real managed-worker startup contract
+
+Type: Validation Task
+Status: DONE
+Requirement: R139
+
+Goal:
+Freeze a minimal shared update contract and reproduce producer/consumer drift in a clean process.
+
+Requirements:
+- Map real worker updater calls to supported signature and ImplementationRun fields.
+- Define versioned contract, process-start fingerprints, safe failure stages, terminal precedence and compatible-source retry boundaries.
+- Retain privacy-safe exact R138 unexpected-keyword regression input without rewriting the production run.
+
+Constraints:
+- Preserve approved R139 scope and completed R125/R138 evidence.
+- No host reload, runtime JSON edits, API mode or substantive Codex execution.
+
+Validation:
+- Clean-process checks exercise real worker entrypoint and real updater signature.
+- Added/removed fields, incompatible source and safe diagnostic boundaries have explicit expected outcomes.
+
+## Task 483: Make managed-worker startup contract-safe and failure-attributable
+
+Type: Feature Task
+Status: DONE
+Requirement: R139
+
+Goal:
+Prevent startup interface drift and retain the exact safe causal failure for every post-bind startup exception.
+
+Requirements:
+- Persist supported model metadata through the real run contract.
+- Check immutable supervisor process-start and worker source/contract fingerprints before spawn and fresh authority.
+- Cover all post-bind pre-substantive startup stages with bounded typed failure evidence.
+- Preserve specific startup cause during reconciliation; reserve generic identity failure for genuinely unknown identity.
+
+Constraints:
+- Reuse existing schema, locks, queue, attempt and claim authority.
+- No raw exception data, private paths, credentials or lease material in safe evidence.
+- No automatic retry of unknown or substantive failure; no host installation/reload.
+
+Validation:
+- Real updater and worker tests reproduce and correct unexpected-keyword drift.
+- Tests cover crashes before/after binding, stale source, stage attribution, heartbeat loss, process death and terminal precedence.
+
+## Task 484: Bound startup recovery to one compatible-source attempt
+
+Type: Feature Task
+Status: DONE
+Requirement: R139
+
+Goal:
+Resume eligible safe startup failures once after compatible source is observed without tight loops or duplicate authority.
+
+Requirements:
+- Differentiate transient infrastructure from deterministic contract/source incompatibility.
+- Reuse current compare-and-swap retry path and exact attempt identity.
+- Prevent replay against unchanged incompatible source and permit at most one fresh bounded attempt after compatible source/reload.
+- Preserve approval, source/task fingerprints, repository, terminal evidence and one-active-run gates.
+
+Constraints:
+- No new queue or competing retry authority.
+- Never replay completed historical R138, unknown failures or substantive attempts.
+- Host supervisor install/reload remains separately approved.
+
+Validation:
+- Concurrent wakeups, compatible reload, repeated incompatibility, stale lease/source and partial-write retry tests prove no duplicate substantive execution.
+
+## Task 485: Prove isolated reset-to-startup continuity and prepare release evidence
+
+Type: Validation Task
+Status: DONE
+Requirement: R139
+
+Goal:
+Demonstrate the complete safe resume lifecycle using real local processes and attributable evidence.
+
+Requirements:
+- Use a temporary registered project/runtime with controlled availability refresh, real worker startup and fresh authority.
+- Reach harmless completion or governed approval stop without manufacturing account exhaustion.
+- Verify safe recovery surfaces retain the exact cause and permitted next action.
+- Record focused regression, privacy and source compatibility results plus any separate host release boundary.
+
+Constraints:
+- No API billing, real account exhaustion, production-run replay, deployment or host supervisor reload.
+- Report broad-suite limitations honestly without weakening assertions.
+
+Validation:
+- End-to-end process evidence proves wait, refresh, one resume, child binding, fresh authority and one truthful terminal result.
+- Focused worker, supervisor, continuity, controller, MCP and project-lock suites pass; compile and public/privacy checks pass.
+
+## Task 486: Validate isolated QA and known-failure evidence contracts
+
+Type: Validation Task
+Status: DONE
+Requirement: R137
+
+Goal:
+Define exact failure attribution, isolation and canonical QA authority before implementation.
+
+Requirements:
+- Classify existing failure identities against fresh source and accepted behavior.
+- Define typed QA provenance, source identity, results, quarantine owner/reason/evidence/expiry/removal conditions and consumer consistency.
+- Document unknown product behavior differences without silently fixing or retiring them.
+
+Constraints:
+- Preserve approved R137 scope, assertions, failing outcomes and historical evidence.
+- No API mode, deployment or host-service reload.
+
+Validation:
+- Architecture-approved contract distinguishes PASS, known failure, new regression, unavailable and blocked environment.
+- Failure identity and privacy boundaries are explicit.
+
+## Task 487: Isolate deterministic QA execution and repair governed fixtures
+
+Type: Feature Task
+Status: DONE
+Requirement: R137
+
+Goal:
+Run bounded repeatable suites without registry, runtime, environment or fixture contamination.
+
+Requirements:
+- Use isolated subprocesses and temporary project registry/runtime/environment.
+- Repair fixture-only registry and requirement/task identity defects without changing accepted product behavior.
+- Provide stable and seeded-shuffled execution, bounded suite timeouts and diagnostic failure outcomes.
+
+Constraints:
+- No weakened assertions or silent skips.
+- Unresolved unrelated product behavior remains visible or explicitly quarantined with evidence.
+
+Validation:
+- Relevant fixture suites pass and repeated clean/shuffled runs are attributable.
+- Timeout/crash/environment failures cannot report PASS.
+
+## Task 488: Publish one controller-owned QA record across workflow consumers
+
+Type: Feature Task
+Status: DONE
+Requirement: R137
+
+Goal:
+Expose consistent privacy-safe QA evidence through PM, Quality, Delivery and release decisions.
+
+Requirements:
+- Persist immutable source-attributed structured QA reports and exact expiring quarantine classifications under project lock.
+- Preserve observed failures even when classified known; expired or mismatched quarantine fails closed.
+- Reuse existing consumer surfaces and keep legacy reviews inspectable.
+- Prevent duplicate publication and isolate project evidence.
+
+Constraints:
+- No raw private logs, credentials or machine paths in canonical evidence.
+- No UI hierarchy redesign, release approval bypass or unrelated product fixes.
+
+Validation:
+- Consumers agree on report identity/status and unavailable/stale states.
+- Tests cover source drift, concurrent publication, idempotency, malformed evidence and quarantine expiry.
+
+## Task 489: Verify the canonical baseline end to end
+
+Type: Validation Task
+Status: DONE
+Requirement: R137
+
+Goal:
+Prove repeatable QA outcomes and honest broad-suite evidence.
+
+Requirements:
+- Run clean repeated, seeded-shuffled and isolated subprocess validation.
+- Publish a real baseline with either green results or explicit unexpired governed known failures.
+- Verify privacy, timeout/deadlock diagnostics, quarantine removal/expiry and all consumer projections.
+- Record residual limitations without claiming missing product or customer evidence.
+
+Constraints:
+- Do not normalize failures as successes or rewrite old delivery evidence.
+- No API use, deployment, publication or host-service reload.
+
+Validation:
+- Focused runner/evidence/controller/PM tests pass.
+- Broad baseline is repeatable and new regression is distinguishable from known failure; compile and privacy checks pass.
+
+## Task 490: Validate laboratory architecture and rendered desktop/mobile mockups
+
+Type: Validation Task
+Status: DONE
+Requirement: R131
+
+Goal:
+Establish sandbox authority and a complete reviewable operator experience before application implementation.
+
+Requirements:
+- Perform read-only architecture and experience/UI review of sealed specs, allowlists, project isolation, executor boundaries, lineage, guardrails and rollback.
+- Render desktop/mobile experiment list, specification, comparison, rejected/inconclusive, promotion review, monitoring and unavailable/recovery states within the existing web-console navigation.
+- Record a functionality-preservation map and present rendered artifacts for explicit Product Director approval.
+
+Constraints:
+- Prototype and documentation only until the mockup gate is approved.
+- No application implementation, candidate execution, production mutation, paid API, deployment or host reload.
+
+Validation:
+- Architecture confirms no arbitrary executable candidates or production writes.
+- Core routes/states and responsive behavior are reviewable; rendered mockup approval is explicitly recorded before subsequent application work.
+
+## Task 491: Implement sealed experiment specifications and isolated configuration sandboxes
+
+Type: Feature Task
+Status: DONE
+Requirement: R131
+
+Goal:
+Bind an approved diagnosis to immutable bounded baseline/candidate experiments.
+
+Requirements:
+- Typed sealed specs include diagnosis authorization, source/configuration/fixture identities, expected effect, falsification, sample size and hard guardrails.
+- Support prompt, context-policy, routing-policy, retry-threshold, existing allowlisted deterministic-step selection and local-model configuration differences.
+- Materialise allowlisted configuration-only candidates into project-isolated private sandboxes with bounded execution and no production-write capability.
+
+Constraints:
+- Rendered mockup approval and architecture boundaries are prerequisites.
+- Reject executable paths, arbitrary commands, permissions expansion and source drift; no API mode or model downloads.
+
+Validation:
+- Test tampering, unsupported keys, traversal/symlink escape, concurrency, private-data boundaries, cleanup and immutable identity.
+
+## Task 492: Replay compatible fixtures and enforce quality-controlled experiment outcomes
+
+Type: Feature Task
+Status: DONE
+Requirement: R131
+
+Goal:
+Compare baseline and candidate on identical compatible inputs with honest measurement.
+
+Requirements:
+- Replay privacy-safe representative fixtures with fixed inputs, compatible executor/source identities, bounded sample sizes and timeouts.
+- Record available quality, safety, latency, retries, context, executor usage, rework and cost measurements with provenance and missing states.
+- Reject or quarantine breached guardrails; retain inconclusive and nonreproducible results; reuse canonical QA and preserve its known failures/expiry.
+
+Constraints:
+- No simulated result may be presented as live measured improvement.
+- No weakening assertions, silent failure masking, provider calls or production changes.
+
+Validation:
+- Test comparable inputs, repeated/order-independent replay, insufficient samples, missing metrics, timeout and all hard-guardrail failures.
+
+## Task 493: Retain experiment lineage and prepare exact governed adoption proposals
+
+Type: Feature Task
+Status: DONE
+Requirement: R131
+
+Goal:
+Retain successful and failed learning and make eligible adoption reviewable.
+
+Requirements:
+- Persist accepted/rejected/inconclusive experiment records with attribution, supersession and duplicate prevention.
+- Bridge existing R107-R116 diagnosis/experiment authority without granting the read-only OS Learning Agent approval power.
+- Prepare an exact PM proposal binding candidate difference, compatible evidence, source identity and rollback boundary; preserve Product Director approval and implementation claims.
+
+Constraints:
+- No automatic production adoption, merge, deployment or external side effects.
+- Stale or insufficient evidence cannot create an adoption-ready recommendation.
+
+Validation:
+- Test lineage consistency, duplicate/superseded hypotheses, stale evidence, idempotency and exact adoption/rollback identity.
+
+## Task 494: Build the mockup-approved laboratory operator surface in the web console
+
+Type: Feature Task
+Status: DONE
+Requirement: R131
+
+Goal:
+Let the Product Director inspect experiments and governed decisions through the existing web console.
+
+Requirements:
+- Implement the approved experiment list, spec, comparison, rejection/inconclusive, promotion and monitoring states at desktop/mobile sizes.
+- Use controller-authoritative project-scoped privacy-safe projections and explicit unavailable/recovery states.
+- Preserve existing Deploy, local-intelligence, execution-graph and legacy Streamlit behavior.
+
+Constraints:
+- Do not implement the application surface before rendered mockup approval.
+- No new release or host changes; retain current access and action authority.
+
+Validation:
+- Browser-check covered routes/states against the approved mockup and functionality map.
+- Verify mobile layout, keyboard navigation, empty/unavailable states and existing route regressions.
+
+## Task 495: Support separately approved canary observation and rollback recommendations
+
+Type: Feature Task
+Status: DONE
+Requirement: R131
+
+Goal:
+Observe compatible post-adoption evidence within an explicit bounded monitoring contract.
+
+Requirements:
+- Bind monitoring to exact separately approved adoption, evidence windows, guardrails and rollback identity.
+- Report inactive/unavailable monitoring honestly when adoption or measurements are absent.
+- Recommend rollback on compatible evidence regression without executing it.
+
+Constraints:
+- No live adoption, production routing, automatic rollback or API campaign is authorized.
+- Missing or incompatible evidence cannot imply success.
+
+Validation:
+- Test authorization, source/window compatibility, regressions, missing/stale evidence, bounded monitoring and recommendation-only behavior.
+
+## Task 496: Verify laboratory isolation, evidence and workflow preservation end to end
+
+Type: Validation Task
+Status: DONE
+Requirement: R131
+
+Goal:
+Prove the complete approved laboratory flow without production side effects.
+
+Requirements:
+- Run deterministic scenario coverage across all six configuration classes and successful, rejected, quarantined and inconclusive results.
+- Verify exact candidate-to-PM lineage, inactive monitoring and rollback recommendation boundaries.
+- Run focused controller/API/UI checks and a refreshed isolated canonical broad QA baseline; retain existing known failures honestly.
+
+Constraints:
+- No paid API, model downloads, production mutation, deployment or publication.
+- No unsupported causal or economic claims.
+
+Validation:
+- Compile, focused tests, privacy checks, sandbox escape/timeout tests and desktop/mobile browser verification pass.
+- Record complete evidence with source identities, limitations and preserved behavior before completing R131.
+
+## Task 505: Repair heading-bounded task parsing and preserve legacy source
+
+Type: Feature Task
+Status: DONE
+Requirement: R140
+
+Goal:
+Parse each task independently and represent terminal legacy metadata without inventing truth or rewriting source.
+
+Requirements:
+- Use newline-bounded heading discovery and parse only leading metadata; retain all task identities/body boundaries and reject duplicates.
+- Represent absent terminal legacy type/linkage explicitly; keep TODO/IN_PROGRESS metadata strict and preserve the narrow Task 0 contract.
+- Preserve unchanged original bytes through raw slices plus semantic snapshots without leaking raw source through inspection or changing existing seals; review reconstruction and rendering consumers.
+
+Constraints:
+- Preserve ParentMate and other canonical historical task files unchanged.
+- No inferred types/linkage as canonical truth; no executable legacy records or runtime edits.
+
+Validation:
+- Regression coverage for mixed legacy/modern, missing/duplicate/invalid metadata, adjacent headings/body Requirements, duplicate IDs, CRLF/LF and absent final newline.
+- Assert byte-identical unchanged round trip and unchanged legacy slices when updating one modern task.
+
+## Task 506: Isolate supervisor reconciliation failures by project
+
+Type: Feature Task
+Status: DONE
+Requirement: R140
+
+Goal:
+Continue healthy project reconciliation while reporting precise malformed-project diagnostics.
+
+Requirements:
+- Add project attribution to terminal reconciliation failures.
+- Audit global implementation reconciliation and isolate malformed task-document failures per project without masking failure or replaying substantive work.
+- Keep deterministic source/worker contract and existing lease/approval boundaries.
+
+Constraints:
+- No production replay, direct runtime editing, host reload or unrelated scheduler features.
+- Preserve completed R136/R139 behavior and tests.
+
+Validation:
+- Isolated supervisor cycle with one malformed and one healthy registered project proves continued healthy processing and project/task diagnostic.
+- Assert invalid work never launches or retries automatically.
+
+## Task 507: Verify R140 source and prepare controlled supervisor reload
+
+Type: Validation Task
+Status: DONE
+Requirement: R140
+
+Goal:
+Prove compatibility against real read-only documents and prepare exact reload evidence.
+
+Requirements:
+- Run focused parser/controller/legacy/supervisor regressions, registered-project read-only parsing and source/worker validation; report known unrelated failures honestly.
+- Independent QA reviews source preservation, active-task fail-closed behavior and cross-project isolation.
+- Prepare exact validated-source reload action; only after separate approval reload supervisor and verify two live cycles without the ParentMate warning.
+
+Constraints:
+- No raw private source in evidence, canonical history rewriting, API mode or automatic R8 deployment replay.
+- Keep live reload approval separate; unfinished live verification remains explicit.
+
+Validation:
+- Read-only ParentMate parser retains every actual task heading; historical source hashes unchanged.
+- Focused checks pass, clean-process contract validates, reload identity and two cycle results recorded after approval.

@@ -1,0 +1,36 @@
+{
+  "request": {
+    "request_id": "cbbd8a13-0ed6-4189-a135-492679a67d89",
+    "project_name": "os-control-panel",
+    "diagnosis_id": "diagnosis-r116-taskplan-latency-v1",
+    "payload": {
+      "capability_id": "pm.task_plan",
+      "namespace": "operational",
+      "opportunity_provenance": "production_detected",
+      "signal_id": "signal-780f8b616aa2dd7e4beb"
+    }
+  },
+  "signals": [
+    {
+      "signal_id": "signal-780f8b616aa2dd7e4beb",
+      "project": "os-control-panel",
+      "capability_id": "pm.task_plan",
+      "status": "resolved"
+    }
+  ],
+  "diagnoses": [
+    {
+      "diagnosis_id": "diagnosis-r116-taskplan-latency-v1",
+      "signal_id": "signal-780f8b616aa2dd7e4beb",
+      "opportunity_provenance": "production_detected"
+    }
+  ],
+  "experiments": [
+    {
+      "experiment_id": "experiment-r116-taskplan-target-aware-v1",
+      "diagnosis_id": "diagnosis-r116-taskplan-latency-v1",
+      "signal_id": "signal-780f8b616aa2dd7e4beb",
+      "status": "inconclusive"
+    }
+  ]
+}

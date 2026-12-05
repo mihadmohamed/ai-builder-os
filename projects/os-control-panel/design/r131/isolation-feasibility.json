@@ -1,0 +1,12 @@
+{
+  "returncode": 0,
+  "checks": {
+    "outside_write": "DENIED",
+    "private_read": "DENIED",
+    "network": "DENIED"
+  },
+  "sandbox_write_exists": true,
+  "outside_write_exists": false,
+  "configuration_candidates_executed": false,
+  "note": "Synthetic capability probe only; no application implementation. Earlier broad deny-default and user-home venv profiles failed startup; final probe uses a trusted base interpreter with no site imports."
+}

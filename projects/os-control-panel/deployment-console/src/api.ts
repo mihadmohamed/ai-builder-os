@@ -1,4 +1,4 @@
-import type { CheckState, ConsoleState, StepState, TimelineStep } from "./types";
+import type { CheckState, ConsoleState, ExecutionGraphsResponse, LocalIntelligenceResponse, StepState, TimelineStep } from "./types";
 
 type ApiProject = {
   project: Record<string, unknown>;
@@ -12,6 +12,11 @@ type ApiProject = {
 const text = (value: unknown, fallback = "—") => typeof value === "string" && value ? value : fallback;
 
 const timelineStages = ["PREFLIGHT", "BUILDING", "DEPLOYING", "HEALTH_CHECKING", "DEPLOYED"] as const;
+
+function apiPath(path: string): string {
+  const prefix = window.location.pathname === "/deployments" || window.location.pathname.startsWith("/deployments/") ? "/deployments" : "";
+  return `${prefix}/api/v1/${path.replace(/^\/+/, "")}`;
+}
 
 function timelineFor(latest: Record<string, unknown>): TimelineStep[] {
   const rawStatus = text(latest.status, "NOT_DEPLOYED");
@@ -31,7 +36,7 @@ function timelineFor(latest: Record<string, unknown>): TimelineStep[] {
 }
 
 export async function loadFirstProject(): Promise<ConsoleState | null> {
-  const listing = await fetch("/api/v1/projects", { headers: { Accept: "application/json" } });
+  const listing = await fetch(apiPath("projects"), { headers: { Accept: "application/json" } });
   if (!listing.ok) throw new Error("Deployment API is unavailable.");
   const projects = (await listing.json()) as { projects: ApiProject[] };
   const source = projects.projects[0];
@@ -43,8 +48,8 @@ export async function loadFirstProject(): Promise<ConsoleState | null> {
   const latest = source.latest ?? {};
   const projectId = text(manifest.project_id, text(manifest.projectId, "deployment"));
   const [historyResponse, preflightResponse] = await Promise.all([
-    fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/history`),
-    fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/preflight`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+    fetch(apiPath(`projects/${encodeURIComponent(projectId)}/history`)),
+    fetch(apiPath(`projects/${encodeURIComponent(projectId)}/preflight`), { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
   ]);
   const historyPayload = historyResponse.ok ? await historyResponse.json() as { history: Array<Record<string, unknown>> } : { history: [] };
   const preflightPayload = preflightResponse.ok ? await preflightResponse.json() as { checks?: Array<Record<string, unknown>> } : { checks: [] };
@@ -74,8 +79,33 @@ export async function loadFirstProject(): Promise<ConsoleState | null> {
 }
 
 export async function runPreflight(projectId: string): Promise<Record<string, unknown>> {
-  const response = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/preflight`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  const response = await fetch(apiPath(`projects/${encodeURIComponent(projectId)}/preflight`), { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   const payload = await response.json();
   if (!response.ok) throw new Error(String(payload.detail ?? "Preflight failed."));
+  return payload;
+}
+
+export async function loadExecutionGraphs(): Promise<ExecutionGraphsResponse> {
+  const response = await fetch(apiPath("execution-graphs"), { headers: { Accept: "application/json" } });
+  if (!response.ok) throw new Error("The controller execution projection is unavailable.");
+  return response.json() as Promise<ExecutionGraphsResponse>;
+}
+
+export async function loadLocalIntelligence(): Promise<LocalIntelligenceResponse> {
+  const response = await fetch(apiPath("local-intelligence"), { headers: { Accept: "application/json" } });
+  if (!response.ok) throw new Error("The local intelligence projection is unavailable.");
+  return response.json() as Promise<LocalIntelligenceResponse>;
+}
+
+export async function loadLaboratory(signal?: AbortSignal): Promise<import("./types").LaboratoryResponse> {
+  const response = await fetch(apiPath("laboratory"), { signal, cache: "no-store" });
+  if (!response.ok) throw new Error("Laboratory evidence is unavailable.");
+  const payload = await response.json();
+  if (payload.authority !== "controller-read-only" || typeof payload.available !== "boolean" || !Array.isArray(payload.experiments)) {
+    throw new Error("Laboratory projection is not controller-authoritative.");
+  }
+  if (payload.experiments.some((e: unknown) => !e || typeof e !== "object" || !/^[a-f0-9]{64}$/.test(String((e as { id?: unknown }).id)))) {
+    throw new Error("Laboratory experiment identity is invalid.");
+  }
   return payload;
 }

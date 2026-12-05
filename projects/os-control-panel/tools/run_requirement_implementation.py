@@ -19,12 +19,20 @@ if str(REPO_ROOT) not in sys.path:
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
+from worker_contract import (  # noqa: E402
+    CONTRACT_VERSION, WorkerContractError, check_contract, source_fingerprint, verify_source,
+)
+PROCESS_SOURCE_SHA256 = source_fingerprint()
+
 from workspace import (  # noqa: E402
     bind_implementation_worker,
+    record_worker_startup_failure,
     build_requirement_implementation_prompt,
     list_implementation_runs,
     load_project_ui_runtime,
     mark_implementation_waiting,
+    mark_implementation_needs_inspection,
+    mark_implementation_pre_execution_retry,
     project_runtime_profile,
     reconcile_web_app_requirement_after_verification,
     update_implementation_run,
@@ -32,12 +40,16 @@ from workspace import (  # noqa: E402
 )
 from executor_continuity import (  # noqa: E402
     RETRY_EXIT_CODE,
+    MAX_PRE_EXECUTION_RETRIES,
     CodexAppServerClient,
     CodexAppServerError,
     classify_codex_failure,
+    is_unsupported_chatgpt_model_rejection,
+    is_zero_work_executor_rejection,
     parse_managed_completion_report,
     parse_codex_exec_jsonl,
     safe_error,
+    safe_cli_diagnostic_code,
 )
 from control_plane.service import WorkflowController  # noqa: E402
 from control_plane.storage import sha256_file  # noqa: E402
@@ -46,10 +58,11 @@ from tools.project_registry import resolve_project  # noqa: E402
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run a background Codex implementation flow for one requirement.")
-    parser.add_argument("--run-id", required=True)
-    parser.add_argument("--project-name", required=True)
-    parser.add_argument("--requirement-id", required=True)
-    parser.add_argument("--attempt-id", required=True)
+    parser.add_argument("--check-contract", action="store_true")
+    parser.add_argument("--run-id")
+    parser.add_argument("--project-name")
+    parser.add_argument("--requirement-id")
+    parser.add_argument("--attempt-id")
     return parser
 
 
@@ -99,6 +112,11 @@ def _run_codex_with_heartbeat(
     process = subprocess.Popen(
         command,
         cwd=cwd,
+        # LaunchAgents and other supervisors may give the worker a pipe for
+        # stdin that remains open indefinitely.  `codex exec` reads piped
+        # stdin even when the prompt is supplied as an argument, so inheriting
+        # that descriptor can block before thread creation forever.
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -118,6 +136,15 @@ def _run_codex_with_heartbeat(
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.check_contract:
+        import json
+        verify_source(PROCESS_SOURCE_SHA256)
+        report = check_contract()
+        verify_source(PROCESS_SOURCE_SHA256)
+        print(json.dumps({**report, "source_sha256": PROCESS_SOURCE_SHA256}, sort_keys=True))
+        return 0
+    if not all((args.run_id, args.project_name, args.requirement_id, args.attempt_id)):
+        raise ValueError("Managed worker requires complete attempt arguments")
     run = next((item for item in list_implementation_runs(args.project_name) if item.run_id == args.run_id), None)
     if run is None:
         raise ValueError(f"Implementation run not found: {args.run_id}")
@@ -129,29 +156,65 @@ def main() -> int:
     ):
         raise ValueError("Managed worker arguments do not match the current queued attempt")
 
-    # The child, not the spawning supervisor, authoritatively binds this exact
-    # process to the queued attempt before availability checks or model work.
-    run = bind_implementation_worker(args.run_id, args.attempt_id, os.getpid())
+    context = {"stage": "source_check", "packet": None}
+    try:
+        verify_source(PROCESS_SOURCE_SHA256)
+        expected_source = os.environ.get("AI_BUILDER_OS_WORKER_SOURCE_SHA256", "")
+        context["failure_source"] = expected_source
+        verify_source(expected_source)
+        context["failure_source"] = PROCESS_SOURCE_SHA256
+        check_contract()
+        context["stage"] = "binding"
+        run = bind_implementation_worker(args.run_id, args.attempt_id, os.getpid())
+        return _run_bound_worker(args, run, context)
+    except Exception as exc:
+        packet = context.get("packet")
+        if packet is not None:
+            try:
+                WorkflowController().suspend_implementation_claim(
+                    args.project_name, packet.run_id, packet.lease_token,
+                    reason="Managed worker interrupted before a verified terminal outcome.",
+                )
+            except Exception:
+                # Outstanding authority must never be auto-recovered.
+                context["stage"] = "dispatch"
+        code = ("WORKER_SOURCE_INCOMPATIBLE" if isinstance(exc, WorkerContractError)
+                and "source" in str(exc).lower()
+                else "WORKER_UPDATE_CONTRACT_INCOMPATIBLE" if isinstance(exc, WorkerContractError)
+                else "WORKER_STARTUP_TRANSIENT" if isinstance(exc, OSError)
+                else "WORKER_STARTUP_UNKNOWN")
+        try:
+            record_worker_startup_failure(
+                args.run_id, args.attempt_id, stage=context["stage"], code=code,
+                source_sha256=context.get("failure_source", PROCESS_SOURCE_SHA256), worker_pid=os.getpid(),
+            )
+        except Exception:
+            # A stale attempt cannot overwrite newer authority. Emit no raw data.
+            return 1
+        return 1
+
+
+def _run_bound_worker(args, run, context) -> int:
     controller = WorkflowController()
 
+    context["stage"] = "availability"
     try:
-        availability = CodexAppServerClient().availability()
+        app_server = CodexAppServerClient()
+        availability = app_server.availability()
+        model_selection = app_server.managed_model_selection()
     except (CodexAppServerError, FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
-        detail = safe_error(str(exc))
-        update_implementation_run(
+        # App Server availability is infrastructure evidence, not proof that
+        # implementation failed. Keep the logical run resumable and release
+        # the child identity before the supervisor rechecks it.
+        mark_implementation_waiting(
             args.run_id,
-            status="FAILED",
-            error=detail,
-            last_safe_error=detail,
-            finished_at=datetime.now(timezone.utc).isoformat(),
+            reason="Codex App Server is temporarily unavailable before launch.",
+            safe_detail="App Server availability could not be established.",
             app_server_status="unavailable",
-            event=("prelaunch_availability_failed", {}),
+            reason_code="CODEX_APP_SERVER_UNAVAILABLE",
             expected_attempt_id=args.attempt_id,
-            expected_statuses=("QUEUED",),
-            clear_worker_pid=True,
         )
-        controller.reconcile_managed_implementation_terminals(args.project_name)
-        return 1
+        return RETRY_EXIT_CODE
     if not availability.available:
         mark_implementation_waiting(
             args.run_id,
@@ -161,20 +224,50 @@ def main() -> int:
         )
         return RETRY_EXIT_CODE
 
+    context["stage"] = "model_metadata"
+    run = update_implementation_run(
+        args.run_id,
+        startup_evidence={
+            **(getattr(run, "startup_evidence", None) or {}),
+            "contract_version": CONTRACT_VERSION, "stage": "model_metadata", "code": "WORKER_STARTUP_VALIDATED",
+            "source_sha256": PROCESS_SOURCE_SHA256, "attempt_id": args.attempt_id,
+        },
+        safe_category="worker_startup", safe_code="WORKER_STARTUP_VALIDATED",
+        evidence_source="managed_worker_startup_v1", gate_outcome="startup_preflight_passed",
+        managed_model=model_selection.selected_model,
+        managed_model_selection_reason=model_selection.selection_reason,
+        event=(
+            "managed_model_preflight_passed",
+            {
+                "selected_model": model_selection.selected_model,
+                "selection_reason": model_selection.selection_reason,
+            },
+        ),
+        expected_attempt_id=args.attempt_id,
+        expected_statuses=("QUEUED",),
+    )
+
     started_at = datetime.now(timezone.utc).isoformat()
     attempt_id = args.attempt_id
+    context["stage"] = "authority"
+    verify_source(PROCESS_SOURCE_SHA256)
     try:
         preparation = controller.prepare_managed_implementation_attempt(
             args.project_name, args.run_id, attempt_id
         )
     except Exception as exc:
-        detail = safe_error(str(exc))
+        detail = "Managed startup authority gate rejected the attempt; inspect the governed requirement and approval state."
         update_implementation_run(
             args.run_id,
             status="FAILED",
             error=detail,
             last_safe_error=detail,
             finished_at=started_at,
+            safe_category="worker_startup_authority", safe_code="WORKER_AUTHORITY_GATE_REJECTED",
+            evidence_source="managed_worker_startup_v1",
+            startup_evidence={"contract_version": CONTRACT_VERSION, "stage": "authority",
+                              "code": "WORKER_AUTHORITY_GATE_REJECTED", "attempt_id": attempt_id,
+                              "source_sha256": PROCESS_SOURCE_SHA256},
             event=("managed_attempt_gate_failed", {}),
             expected_attempt_id=attempt_id,
             expected_statuses=("QUEUED",),
@@ -206,6 +299,8 @@ def main() -> int:
                 implementation_run_id=str(preparation.get("controller_run_id", "")),
             )
         return 0 if terminal_status == "COMPLETED" else 1
+    context["stage"] = "claim"
+    verify_source(PROCESS_SOURCE_SHA256)
     try:
         packet = controller.claim_implementation(
             args.project_name,
@@ -216,19 +311,26 @@ def main() -> int:
             attempt_id=attempt_id,
         )
     except Exception as exc:
-        detail = safe_error(str(exc))
+        detail = "Managed startup authority gate rejected the attempt; inspect the governed requirement and approval state."
         update_implementation_run(
             args.run_id,
             status="FAILED",
             error=detail,
             last_safe_error=detail,
             finished_at=datetime.now(timezone.utc).isoformat(),
+            safe_category="worker_startup_authority", safe_code="WORKER_AUTHORITY_GATE_REJECTED",
+            evidence_source="managed_worker_startup_v1",
+            startup_evidence={"contract_version": CONTRACT_VERSION, "stage": "claim",
+                              "code": "WORKER_AUTHORITY_GATE_REJECTED", "attempt_id": attempt_id,
+                              "source_sha256": PROCESS_SOURCE_SHA256},
             event=("fresh_authority_failed", {}),
             expected_attempt_id=attempt_id,
             expected_statuses=("QUEUED",),
         )
         controller.reconcile_managed_implementation_terminals(args.project_name)
         return 1
+    context["packet"] = packet
+    context["stage"] = "running_state"
     run = update_implementation_run(
         args.run_id,
         status="RUNNING",
@@ -249,6 +351,7 @@ def main() -> int:
         expected_statuses=("QUEUED",),
     )
 
+    context["stage"] = "output_setup"
     output_path = Path(run.output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.touch(exist_ok=True)
@@ -257,6 +360,7 @@ def main() -> int:
         output_path.chmod(0o600)
     except OSError:
         pass
+    context["stage"] = "prompt_setup"
     prompt = build_requirement_implementation_prompt(args.project_name, args.requirement_id, run) + (
         "\nThe managed wrapper already acquired the fresh bounded controller claim for this attempt; "
         "do not claim or close controller state yourself. End with only one JSON object containing exactly "
@@ -265,6 +369,12 @@ def main() -> int:
     )
     target_root = resolve_project(args.project_name).workspace_path
 
+    verify_source(PROCESS_SOURCE_SHA256)
+    context["stage"] = "dispatch"
+    update_implementation_run(
+        args.run_id, event=("worker_dispatch_started", {"attempt_id": attempt_id}),
+        expected_attempt_id=attempt_id, expected_statuses=("RUNNING",),
+    )
     try:
         codex_executable = _resolve_codex_executable()
         result = _run_codex_with_heartbeat(
@@ -272,8 +382,12 @@ def main() -> int:
                 str(codex_executable),
                 "exec",
                 "--json",
-                "--sandbox",
-                "workspace-write",
+                "--model",
+                model_selection.selected_model,
+                # Current Codex CLI versions make --approve-for-me mutually
+                # exclusive with an explicit --sandbox value.  The flag
+                # already routes approvals through workspace-write, so adding
+                # both rejects the invocation before a thread is created.
                 "--approve-for-me",
                 "--skip-git-repo-check",
                 "--color",
@@ -324,10 +438,14 @@ def main() -> int:
     except ValueError:
         observation = None
     if observation is not None:
-        attempt = {"executor": "codex", **observation.to_dict()}
+        attempt = {
+            "executor": "codex",
+            **observation.to_dict(),
+            "diagnostic_code": safe_cli_diagnostic_code(stderr),
+        }
         run = update_implementation_run(
             args.run_id,
-            executor_policy_version="r120-observation-v1",
+            executor_policy_version="r125-zero-work-retry-v1",
             executor_attempts=(*getattr(run, "executor_attempts", ()), attempt),
             event=("codex_exec_jsonl_observed", {"terminal_status": observation.terminal_status}),
             expected_attempt_id=attempt_id,
@@ -340,6 +458,10 @@ def main() -> int:
             exit_code=result.returncode,
             stdout=stdout,
             stderr=stderr,
+            structured_category=observation.error_category if observation else "",
+            structured_code=observation.safe_code if observation else "",
+            structured_retryable=observation.retryable if observation else None,
+            evidence_source="structured_jsonl" if observation and observation.terminal_status else "machine_signal",
         )
         if classification.retryable:
             try:
@@ -363,6 +485,92 @@ def main() -> int:
                 expected_attempt_id=attempt_id,
             )
             return RETRY_EXIT_CODE
+        if classification.requires_inspection:
+            try:
+                refreshed = CodexAppServerClient().availability()
+            except (CodexAppServerError, FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
+                controller.suspend_implementation_claim(
+                    args.project_name, packet.run_id, packet.lease_token, reason=classification.safe_error,
+                )
+                mark_implementation_waiting(
+                    args.run_id,
+                    reason="Codex App Server could not classify an ambiguous executor rejection.",
+                    safe_detail=str(exc),
+                    app_server_status="unavailable",
+                    reason_code="CODEX_APP_SERVER_UNAVAILABLE",
+                    expected_attempt_id=attempt_id,
+                )
+                return RETRY_EXIT_CODE
+            if not refreshed.available:
+                controller.suspend_implementation_claim(
+                    args.project_name, packet.run_id, packet.lease_token, reason=classification.safe_error,
+                )
+                mark_implementation_waiting(
+                    args.run_id,
+                    reason="Codex became temporarily unavailable during an ambiguous executor rejection.",
+                    availability=refreshed,
+                    exit_code=result.returncode,
+                    safe_detail=classification.safe_error,
+                    expected_attempt_id=attempt_id,
+                )
+                return RETRY_EXIT_CODE
+            unsupported_model_rejection = is_unsupported_chatgpt_model_rejection(
+                observation,
+                protocol_output=stdout,
+                completion_output=summary,
+            )
+            zero_work_rejection = is_zero_work_executor_rejection(
+                observation,
+                protocol_output=stdout,
+                diagnostic_output=stderr,
+                completion_output=summary,
+            )
+            if unsupported_model_rejection or zero_work_rejection:
+                # A new direct lease is safe only because the executor created
+                # no thread, used no tokens, emitted no completion output, and
+                # reported no work events. Bound the replay count separately
+                # from ordinary availability probes so it cannot loop.
+                controller.suspend_implementation_claim(
+                    args.project_name,
+                    packet.run_id,
+                    packet.lease_token,
+                    reason=(
+                        "Codex rejected an unsupported account model before implementation work began."
+                        if unsupported_model_rejection
+                        else "Codex rejected the attempt before implementation work began."
+                    ),
+                )
+                if run.pre_execution_retry_count < MAX_PRE_EXECUTION_RETRIES:
+                    mark_implementation_pre_execution_retry(
+                        args.run_id,
+                        availability=refreshed,
+                        exit_code=result.returncode,
+                        detail=(
+                            "Codex rejected an unsupported account model before implementation work began."
+                            if unsupported_model_rejection
+                            else classification.safe_error
+                        ),
+                        expected_attempt_id=attempt_id,
+                    )
+                    return RETRY_EXIT_CODE
+                mark_implementation_needs_inspection(
+                    args.run_id,
+                    category="pre_execution_retry_exhausted",
+                    safe_code="PRE_EXECUTION_RETRY_EXHAUSTED",
+                    detail="Codex repeatedly rejected the attempt before any implementation work began.",
+                    app_server_status="healthy",
+                    expected_attempt_id=attempt_id,
+                )
+                return result.returncode
+            mark_implementation_needs_inspection(
+                args.run_id,
+                category=classification.category,
+                safe_code=classification.safe_code,
+                detail=classification.safe_error,
+                app_server_status="healthy",
+                expected_attempt_id=attempt_id,
+            )
+            return result.returncode
         try:
             controller.record_implementation_evidence(
                 args.project_name,
@@ -410,7 +618,12 @@ def main() -> int:
         return 1
 
     runtime = project_runtime_profile(load_project_ui_runtime(args.project_name))
-    if runtime.runtime == "web_app":
+    # A mockup-first worker may return a valid report with no completed tasks
+    # because explicit Product Director approval is still required.  Preserve
+    # that successful governed handoff instead of running completion-only
+    # browser reconciliation and misclassifying a missing verifier dependency
+    # as an implementation failure.
+    if runtime.runtime == "web_app" and report.completed_task_numbers:
         verification_ok, verification_detail = _run_web_app_verification(args.project_name, args.requirement_id)
         if not verification_ok:
             combined_summary = "\n\n".join(part for part in (report.summary, verification_detail) if part).strip()

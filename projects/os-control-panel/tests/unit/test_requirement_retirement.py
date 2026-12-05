@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import multiprocessing
 import os
 import tempfile
 import unittest
@@ -12,6 +13,20 @@ from pm_contract import PMDecisionEnvelope, PMRequirementChange
 from tools.project_registry import ProjectLocation, register_project
 from workspace import delete_requirement, load_requirement_document, load_task_document
 import app
+
+
+def _approve_retirement_proposal_in_child(
+    project_name: str,
+    proposal_id: str,
+    proposal_revision: int,
+) -> None:
+    WorkflowController().approve_pm_proposal(
+        project_name,
+        proposal_id,
+        proposal_revision,
+        actor="product-director-test",
+        source="codex-chat",
+    )
 
 
 class RequirementRetirementTests(unittest.TestCase):
@@ -188,13 +203,23 @@ class RequirementRetirementTests(unittest.TestCase):
         )
         self.assertIn("Retirement reason: The Product Director removed", fallback["markdown"])
 
-        controller.approve_pm_proposal(
-            "demo",
-            proposal["proposal_id"],
-            proposal["proposal_revision"],
-            actor="product-director-test",
-            source="codex-chat",
-        )
+        if hasattr(os, "fork"):
+            context = multiprocessing.get_context("fork")
+            approval = context.Process(
+                target=_approve_retirement_proposal_in_child,
+                args=("demo", proposal["proposal_id"], proposal["proposal_revision"]),
+            )
+            approval.start()
+            approval.join(5)
+            if approval.is_alive():
+                approval.terminate()
+                approval.join(3)
+                self.fail("retirement proposal approval exceeded the five-second deadline")
+            self.assertEqual(approval.exitcode, 0)
+        else:
+            _approve_retirement_proposal_in_child(
+                "demo", proposal["proposal_id"], proposal["proposal_revision"]
+            )
 
         requirements = load_requirement_document("demo")
         tasks = {item.number: item for item in load_task_document("demo").tasks}

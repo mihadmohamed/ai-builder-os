@@ -207,10 +207,23 @@ def _elicitation_action(result: object) -> str:
 def _native_form_message(descriptor: dict[str, Any]) -> str:
     source_state = descriptor.get("source_state", {})
     source_lines = "\n".join(
-        f"- {name}: {str(value)[:16]}"
+        f"- {name}: {value}"
         for name, value in sorted(source_state.items())
     )
     source_section = f"Source state:\n{source_lines}\n" if source_lines else ""
+    review = descriptor.get("review_details", {})
+    review_section = ""
+    if review:
+        evidence = ", ".join(review.get("evidence_event_ids", []))
+        review_section = (
+            f"Task: 0 · {review.get('task_title', '')}\n"
+            f"Task identity: {review.get('task_identity_sha256', '')}\n"
+            f"Transition: {review.get('before_status', '')} → {review.get('after_status', '')}\n"
+            f"Reason: {review.get('reason', '')}\n"
+            f"Evidence events: {evidence}\n"
+            f"Preservation: {review.get('preservation', '')}\n"
+            f"Boundary: {review.get('external_boundary', '')}\n"
+        )
     return (
         f"AI Builder OS approval · {descriptor['risk']}\n\n"
         f"Project: {descriptor['project_name']}\n"
@@ -220,10 +233,11 @@ def _native_form_message(descriptor: dict[str, Any]) -> str:
         f"Summary: {descriptor['summary']}\n"
         f"Human authority: {descriptor['actor_boundary']}\n"
         f"Idempotency: {descriptor['idempotency_identity']}\n"
+        f"{review_section}"
         f"{source_section}"
-        f"Seal: {descriptor['sealed_payload_sha256'][:16]}\n\n"
-        "Choose Approve only if this exact action and revision are authorized. "
-        "Cancel the Codex prompt to leave it pending."
+        f"Seal: {descriptor['sealed_payload_sha256']}\n\n"
+        "Choose Approve only if this exact status-only action and revision are authorized. "
+        "Reject or Cancel leaves canonical files unchanged."
     )
 
 
@@ -246,9 +260,183 @@ def inspect_project(project_name: str) -> dict[str, Any]:
 
 
 @instrumented_tool(annotations=READ_ONLY_TOOL)
+def inspect_legacy_task_zero(project_name: str) -> dict[str, Any]:
+    """Inspect exact legacy scaffold Task 0 eligibility and attributable evidence."""
+    return _controller().inspect_legacy_task_zero(project_name)
+
+
+@instrumented_tool(annotations=READ_ONLY_TOOL)
+def describe_verified_reset_resume(project_name: str, run_id: str) -> dict[str, Any]:
+    """Describe the exact waiting run an approved reset resume would affect."""
+    return _controller().describe_verified_reset_resume(project_name, run_id)
+
+
+@instrumented_tool(annotations=COORDINATION_TOOL)
+async def resume_waiting_implementation_after_verified_reset(
+    context: Context,
+    project_name: str,
+    run_id: str,
+) -> dict[str, Any]:
+    """Require native Product Director approval before one verified early resume."""
+    controller = _controller()
+    descriptor = controller.describe_verified_reset_resume(project_name, run_id)
+    try:
+        result = await context.elicit(
+            message=_native_form_message(descriptor), schema=NativeApprovalForm
+        )
+    except Exception as exc:
+        return {
+            "status": "UNCHANGED",
+            "run_id": run_id,
+            "detail": (
+                "Native confirmation was unavailable; no waiting run changed "
+                f"({type(exc).__name__})."
+            ),
+        }
+    if _elicitation_action(result) != "accept":
+        return {
+            "status": "UNCHANGED",
+            "run_id": run_id,
+            "detail": "Native confirmation was cancelled; no waiting run changed.",
+        }
+    try:
+        form = NativeApprovalForm.model_validate(getattr(result, "data", None))
+    except Exception:
+        return {
+            "status": "UNCHANGED",
+            "run_id": run_id,
+            "detail": "Native confirmation was malformed; no waiting run changed.",
+        }
+    if form.decision != "approve":
+        return {
+            "status": "UNCHANGED",
+            "run_id": run_id,
+            "detail": "Verified-reset resume was rejected; no waiting run changed.",
+        }
+    return controller.resume_waiting_implementation_after_verified_reset(
+        project_name,
+        run_id,
+        expected_seal=descriptor["sealed_payload_sha256"],
+        actor="product-director-via-codex",
+    )
+
+
+@instrumented_tool(annotations=READ_ONLY_TOOL)
+def describe_legacy_task_zero_reconciliation(
+    project_name: str,
+    task_identity_sha256: str,
+    reason: str,
+    evidence_event_ids: list[str],
+    source_requirements_sha256: str,
+    source_tasks_sha256: str,
+    idempotency_key: str,
+) -> dict[str, Any]:
+    """Return the sealed exact action for one eligible legacy Task 0 reconciliation."""
+    return _controller().describe_legacy_task_zero_reconciliation(
+        project_name,
+        task_identity_sha256=task_identity_sha256,
+        reason=reason,
+        evidence_event_ids=evidence_event_ids,
+        source_requirements_sha256=source_requirements_sha256,
+        source_tasks_sha256=source_tasks_sha256,
+        idempotency_key=idempotency_key,
+    )
+
+
+@instrumented_tool(annotations=CANONICAL_DECISION_TOOL)
+async def reconcile_legacy_task_zero(
+    context: Context,
+    project_name: str,
+    task_identity_sha256: str,
+    reason: str,
+    evidence_event_ids: list[str],
+    source_requirements_sha256: str,
+    source_tasks_sha256: str,
+    idempotency_key: str,
+) -> dict[str, Any]:
+    """Elicit exact Product Director approval, then reconcile one verified legacy Task 0."""
+    controller = _controller()
+    descriptor = controller.describe_legacy_task_zero_reconciliation(
+        project_name,
+        task_identity_sha256=task_identity_sha256,
+        reason=reason,
+        evidence_event_ids=evidence_event_ids,
+        source_requirements_sha256=source_requirements_sha256,
+        source_tasks_sha256=source_tasks_sha256,
+        idempotency_key=idempotency_key,
+    )
+    try:
+        result = await context.elicit(
+            message=_native_form_message(descriptor),
+            schema=NativeApprovalForm,
+        )
+    except Exception as exc:
+        return {
+            "status": "FALLBACK_REQUIRED",
+            "detail": (
+                "Native Codex elicitation was unavailable; no product state changed. "
+                f"Error type: {type(exc).__name__}."
+            ),
+            "chat_fallback": descriptor["chat_fallback"],
+            "sealed_payload_sha256": descriptor["sealed_payload_sha256"],
+        }
+    action = _elicitation_action(result)
+    if action != "accept":
+        return {
+            "status": "PENDING_APPROVAL",
+            "detail": f"Native approval was {action or 'cancelled'}; no product state changed.",
+            "chat_fallback": descriptor["chat_fallback"],
+            "sealed_payload_sha256": descriptor["sealed_payload_sha256"],
+        }
+    try:
+        form = NativeApprovalForm.model_validate(getattr(result, "data", None))
+    except Exception:
+        return {
+            "status": "PENDING_APPROVAL",
+            "detail": "Native approval response was malformed; no product state changed.",
+            "chat_fallback": descriptor["chat_fallback"],
+            "sealed_payload_sha256": descriptor["sealed_payload_sha256"],
+        }
+    if form.decision != "approve":
+        return {
+            "status": "REJECTED",
+            "detail": "The exact legacy Task 0 reconciliation was rejected; no product state changed.",
+            "sealed_payload_sha256": descriptor["sealed_payload_sha256"],
+        }
+    return controller.reconcile_legacy_task_zero(
+        project_name,
+        task_identity_sha256=task_identity_sha256,
+        reason=reason,
+        evidence_event_ids=evidence_event_ids,
+        source_requirements_sha256=source_requirements_sha256,
+        source_tasks_sha256=source_tasks_sha256,
+        idempotency_key=idempotency_key,
+        expected_authorization_seal=descriptor["sealed_payload_sha256"],
+    )
+
+
+@instrumented_tool(annotations=READ_ONLY_TOOL)
 def get_next_action(project_name: str) -> dict[str, Any]:
     """Return the deterministic controller's next action and role."""
     return _controller().next_action(project_name).to_dict()
+
+
+@instrumented_tool(annotations=COORDINATION_TOOL)
+def reconcile_unsupported_model_inspection(
+    project_name: str,
+    run_id: str,
+    replacement_run_id: str,
+    authorization_proposal_id: str,
+    authorization_proposal_revision: int,
+) -> dict[str, Any]:
+    """Reconcile one exact approved zero-token account/model incompatibility."""
+    return _controller().reconcile_unsupported_model_inspection(
+        project_name,
+        run_id,
+        replacement_run_id=replacement_run_id,
+        authorization_proposal_id=authorization_proposal_id,
+        authorization_proposal_revision=authorization_proposal_revision,
+    )
 
 
 @instrumented_tool(annotations=READ_ONLY_TOOL)
@@ -542,6 +730,17 @@ def inspect_context_breakdown(project_name: str, run_ids: list[str], namespace: 
         }
         for item in runs
     ]
+
+
+@instrumented_tool(annotations=READ_ONLY_TOOL)
+def inspect_context_packages(project_name: str, package_id: str = "") -> list[dict[str, Any]]:
+    """Read privacy-safe content-package manifests without exposing source bodies."""
+    from context_engine import ContextPackageStore
+
+    packages = ContextPackageStore(project_name).records()
+    if package_id:
+        packages = [item for item in packages if item.package_id == package_id]
+    return [item.model_dump(mode="json") for item in packages]
 
 
 @instrumented_tool(annotations=READ_ONLY_TOOL)
@@ -845,6 +1044,7 @@ def create_codex_work_request(
     requested_role: str = "engineer",
     actor: str = "codex-chat",
     idempotency_key: str = "",
+    diagnosis_request_id: str = "",
 ) -> dict[str, Any]:
     """Create a durable READY_FOR_CODEX request without invoking any API-backed agent runtime."""
     return _controller().create_codex_work_request(
@@ -855,6 +1055,7 @@ def create_codex_work_request(
         requested_role=requested_role,
         requirement_id=requirement_id,
         idempotency_key=idempotency_key,
+        diagnosis_request_id=diagnosis_request_id,
     ).to_dict()
 
 

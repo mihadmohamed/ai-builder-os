@@ -22,6 +22,7 @@ import app  # noqa: E402
 from agents_runtime import support as agent_runtime  # noqa: E402
 from pm_contract import PMDecisionEnvelope  # noqa: E402
 import workspace  # noqa: E402
+from qa_fixture_support import registered_projects
 from workspace import (  # noqa: E402
     ROLE_CARDS,
     active_approvals,
@@ -859,7 +860,15 @@ class WorkspaceSummaryTests(unittest.TestCase):
         self.assertGreaterEqual(totals["pending_tasks"], 0)
 
     def test_load_requirement_document_reads_active_backlog_and_retired(self) -> None:
-        document = load_requirement_document("os-control-panel")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fixture = Path(temp_dir) / "requirements.md"
+            fixture.write_text("# Product Requirements\n\n## Active Requirements\n\n"
+                "### R1 — First\n\nStatus: DONE\nPriority: HIGH\nEffort: M\nDescription:\nFirst.\n\n"
+                "### R43 — Active\n\nStatus: IN_PROGRESS\nPriority: HIGH\nEffort: M\nDescription:\nActive.\n\n"
+                "---\n\n## Backlog (Not yet prioritised)\n\n---\n\n## Retired Requirements\n\n"
+                "### R3 — Retired\n\nStatus: RETIRED\nPriority: LOW\nEffort: S\nDescription:\nRetired.\n\n## Rules\n")
+            with patch("workspace._requirements_path", return_value=fixture):
+                document = load_requirement_document("os-control-panel")
         self.assertEqual(document.active_requirements[0].id, "R1")
         self.assertEqual(document.backlog_requirements, ())
         retired_ids = [record.id for record in document.retired_requirements]
@@ -3616,13 +3625,13 @@ Add backlog requirements here when needed.
             temp_quality = Path(temp_dir) / "quality_reviews.json"
             with patch("workspace.QUALITY_FILE", temp_quality), patch(
                 "workspace.resolve_qa_runner",
-                return_value=REPO_ROOT / "projects" / "os-control-panel" / "tools" / "eval_runner.py",
+                return_value=REPO_ROOT / "projects" / "parentmate" / "tools" / "eval_runner.py",
             ), patch(
                 "workspace.run_qa_runner",
                 return_value=SimpleNamespace(returncode=0, stdout="SUMMARY: 8/8 passing\n", stderr=""),
             ):
-                review = record_project_qa_review("os-control-panel")
-                latest = latest_quality_review("os-control-panel")
+                review = record_project_qa_review("parentmate")
+                latest = latest_quality_review("parentmate")
 
         self.assertEqual(review.status, "PASS")
         self.assertIsNotNone(latest)
@@ -3635,7 +3644,7 @@ Add backlog requirements here when needed.
             temp_quality = Path(temp_dir) / "quality_reviews.json"
             with patch("workspace.QUALITY_FILE", temp_quality), patch(
                 "workspace.resolve_qa_runner",
-                return_value=REPO_ROOT / "projects" / "os-control-panel" / "tools" / "eval_runner.py",
+                return_value=REPO_ROOT / "projects" / "parentmate" / "tools" / "eval_runner.py",
             ), patch(
                 "workspace.run_qa_runner",
                 return_value=SimpleNamespace(
@@ -3644,7 +3653,7 @@ Add backlog requirements here when needed.
                     stderr="",
                 ),
             ):
-                review = record_project_qa_review("os-control-panel")
+                review = record_project_qa_review("parentmate")
 
         self.assertEqual(review.status, "FAIL")
         self.assertGreaterEqual(len(review.failures), 1)
@@ -4652,7 +4661,7 @@ Add backlog requirements here when needed.
             temp_file.write_text("[]")
             temp_log_dir = Path(temp_dir) / "logs"
 
-            with patch("workspace.IMPLEMENTATION_FILE", temp_file), patch(
+            with registered_projects(Path(temp_dir), implementation=True), patch("workspace.IMPLEMENTATION_FILE", temp_file), patch(
                 "workspace.IMPLEMENTATION_LOG_DIR", temp_log_dir
             ), patch("workspace.subprocess.Popen") as mock_popen, patch(
                 "workspace._worker_process_alive", return_value=True
@@ -4681,7 +4690,7 @@ Add backlog requirements here when needed.
         self.assertIn("error", implementation_progress_message("FAILED"))
         self.assertIn("prepared", implementation_progress_message("unexpected"))
 
-    def test_reconcile_implementation_runs_marks_dead_running_worker_failed(self) -> None:
+    def test_reconcile_implementation_runs_marks_dead_running_worker_as_infrastructure_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_file = Path(temp_dir) / "implementation_runs.json"
             temp_file.write_text(
@@ -4693,8 +4702,9 @@ Add backlog requirements here when needed.
             ):
                 runs = reconcile_implementation_runs("os-control-panel")
 
-        self.assertEqual(runs[0].status, "FAILED")
-        self.assertIn("marked failed", runs[0].error)
+        self.assertEqual(runs[0].status, "WORKER_INFRASTRUCTURE_FAILURE")
+        self.assertEqual(runs[0].safe_code, "WORKER_IDENTITY_UNVERIFIED")
+        self.assertFalse(runs[0].error)
 
     def test_streamlit_project_preview_metadata_is_derived_from_app_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -4915,7 +4925,7 @@ Add backlog requirements here when needed.
             temp_file.write_text("[]")
             temp_log_dir = Path(temp_dir) / "logs"
 
-            with patch("workspace.IMPLEMENTATION_FILE", temp_file), patch(
+            with registered_projects(Path(temp_dir), implementation=True), patch("workspace.IMPLEMENTATION_FILE", temp_file), patch(
                 "workspace.IMPLEMENTATION_LOG_DIR", temp_log_dir
             ), patch("workspace.subprocess.Popen") as mock_popen, patch(
                 "workspace._worker_process_alive", return_value=True
@@ -4934,7 +4944,7 @@ Add backlog requirements here when needed.
             temp_file.write_text("[]")
             temp_log_dir = Path(temp_dir) / "logs"
 
-            with patch("workspace.IMPLEMENTATION_FILE", temp_file), patch(
+            with registered_projects(Path(temp_dir), implementation=True), patch(
                 "workspace.IMPLEMENTATION_LOG_DIR", temp_log_dir
             ), patch("workspace.subprocess.Popen") as mock_popen, patch(
                 "workspace._worker_process_alive", return_value=True
@@ -4980,6 +4990,258 @@ Add backlog requirements here when needed.
         self.assertIn("Summary line.", inspected.output_excerpt)
         self.assertIn("line 3", inspected.log_excerpt)
 
+    def test_recovery_state_inspections_expose_only_bounded_safe_projection(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            private_path = Path(temp_dir) / "private-output.txt"
+            private_path.write_text("raw final output must remain private")
+            for status in (
+                "WAITING_FOR_EXECUTOR",
+                "NEEDS_INSPECTION",
+                "NEEDS_FRESH_AUTHORIZATION",
+                "WORKER_INFRASTRUCTURE_FAILURE",
+            ):
+                inspected = implementation_run_inspection(
+                    ImplementationRun(
+                        run_id=f"run-{status.lower()}",
+                        project_name="tmp-project",
+                        requirement_id="R125",
+                        requirement_title="Safe recovery projection",
+                        status=status,
+                        summary="raw final output must remain private",
+                        error="private error detail",
+                        created_at="2026-09-28T09:00:00+00:00",
+                        started_at="",
+                        finished_at="",
+                        output_path=str(private_path),
+                        log_path=str(private_path),
+                        worker_pid=None,
+                        events=(
+                            {"event": "executor_wait_started", "occurred_at": "2026-09-28T09:01:00+00:00", "retry_strategy": "bounded_backoff", "raw": "private log tail"},
+                            {"event": "unknown_private_event", "secret": "must-not-render"},
+                        ),
+                        safe_category="executor_unavailable",
+                        safe_code="CODEX_USAGE_LIMIT",
+                        evidence_source="controller_classification",
+                        gate_outcome="inspection_required",
+                    )
+                )
+
+                self.assertEqual(inspected.run.output_path, "")
+                self.assertEqual(inspected.run.log_path, "")
+                self.assertEqual(inspected.run.summary, "")
+                self.assertEqual(inspected.run.error, "")
+                self.assertEqual(len(inspected.run.events), 1)
+                self.assertEqual(inspected.run.events[0]["event"], "executor_wait_started")
+                self.assertNotIn("raw", inspected.run.events[0])
+                self.assertFalse(inspected.output_available)
+                self.assertFalse(inspected.log_available)
+                self.assertEqual(inspected.output_excerpt, "")
+                self.assertEqual(inspected.log_excerpt, "")
+
+    def test_failed_implementation_uses_exact_approved_label(self) -> None:
+        inspected = implementation_run_inspection(
+            ImplementationRun(
+                run_id="run-failed",
+                project_name="tmp-project",
+                requirement_id="R125",
+                requirement_title="Failure label",
+                status="FAILED",
+                summary="",
+                error="validation failed",
+                created_at="2026-09-28T09:00:00+00:00",
+                started_at="",
+                finished_at="",
+                output_path="",
+                log_path="",
+                worker_pid=None,
+            )
+        )
+
+        self.assertEqual(inspected.display_status, "Failed implementation")
+
+    def test_recovery_ui_helpers_use_exact_actions_safe_facts_and_mobile_layout(self) -> None:
+        run = ImplementationRun(
+            run_id="run-review",
+            project_name="tmp-project",
+            requirement_id="R125",
+            requirement_title="Recovery review",
+            status="NEEDS_FRESH_AUTHORIZATION",
+            summary="",
+            error="",
+            created_at="2026-09-28T09:00:00+00:00",
+            started_at="",
+            finished_at="",
+            output_path="",
+            log_path="",
+            worker_pid=None,
+            attempt_version=3,
+            availability={"available": False},
+            last_attempt_at="2026-09-28T09:10:00+00:00",
+            retry_after="2026-09-28T10:10:00+00:00",
+            safe_category="authorization",
+            safe_code="FRESH_AUTHORIZATION_REQUIRED",
+            evidence_source="controller_classification",
+            gate_outcome="fresh_authorization_required",
+        )
+
+        label, available = app.recovery_review_action(run)
+        facts = dict(app.recovery_fact_rows(run))
+
+        self.assertEqual(label, "Review recovery authorization in Workflow Inbox")
+        self.assertTrue(available)
+        self.assertEqual(facts["Attempt version"], "3")
+        self.assertEqual(facts["Category"], "authorization")
+        self.assertEqual(facts["Code"], "FRESH_AUTHORIZATION_REQUIRED")
+        self.assertEqual(facts["Evidence source"], "controller_classification")
+        self.assertEqual(facts["Executor availability"], "Unavailable")
+        self.assertEqual(facts["App Server"], "Unknown")
+        self.assertEqual(facts["Gate"], "fresh_authorization_required")
+        self.assertIn("Last attempt", facts)
+        self.assertIn("Expected retry", facts)
+        self.assertEqual(app.recovery_fact_column_count(compact=True), 1)
+        self.assertEqual(app.recovery_fact_column_count(compact=False), 3)
+        self.assertEqual(app.implementation_status_label("FAILED"), "Failed implementation")
+
+        unauthorized = workspace.replace(run, gate_outcome="")
+        _, unauthorized_available = app.recovery_review_action(unauthorized)
+        self.assertFalse(unauthorized_available)
+
+    def test_recovery_presentation_covers_state_action_matrix_and_resumed_lineage(self) -> None:
+        base = ImplementationRun(
+            run_id="run-recovery",
+            project_name="tmp-project",
+            requirement_id="R125",
+            requirement_title="Recovery states",
+            status="RUNNING",
+            summary="",
+            error="",
+            created_at="2026-09-28T09:00:00+00:00",
+            started_at="2026-09-28T09:01:00+00:00",
+            finished_at="",
+            output_path="",
+            log_path="",
+            worker_pid=123,
+            attempt_id="attempt-3",
+            attempt_version=3,
+        )
+        expected = {
+            "WAITING_FOR_EXECUTOR": ("Waiting automatically", "Refresh availability"),
+            "NEEDS_INSPECTION": ("Needs inspection", "Review safe evidence"),
+            "NEEDS_FRESH_AUTHORIZATION": ("Needs fresh authorization", "Review recovery authorization"),
+            "WORKER_INFRASTRUCTURE_FAILURE": ("Worker infrastructure failure", "Review bounded recovery"),
+            "FAILED": ("Failed implementation", "Inspect evidence"),
+            "COMPLETED": ("Completed", "Inspect evidence"),
+        }
+        for status, (label, action) in expected.items():
+            with self.subTest(status=status):
+                presentation = app.implementation_state_presentation(workspace.replace(base, status=status))
+                self.assertEqual(presentation[0], label)
+                self.assertEqual(presentation[2], action)
+
+        resumed = app.implementation_state_presentation(base)
+        facts = dict(app.recovery_fact_rows(base))
+        self.assertEqual(resumed[0], "Resumed")
+        self.assertEqual(resumed[2], "Inspect new attempt")
+        self.assertEqual(facts["State"], "Resumed")
+        self.assertEqual(facts["Run"], "run-recovery")
+        self.assertEqual(facts["Attempt"], "attempt-3")
+        self.assertEqual(facts["Attempt lineage"], "Fresh attempt 3 after attempt 2")
+
+    def test_waiting_resume_is_disabled_with_controller_safety_reasons(self) -> None:
+        run = ImplementationRun(
+            run_id="run-waiting",
+            project_name="tmp-project",
+            requirement_id="R125",
+            requirement_title="Waiting",
+            status="WAITING_FOR_EXECUTOR",
+            summary="",
+            error="",
+            created_at="2026-09-28T09:00:00+00:00",
+            started_at="",
+            finished_at="",
+            output_path="",
+            log_path="",
+            worker_pid=None,
+            retry_after="2099-09-28T10:10:00+00:00",
+            availability={"available": False},
+            app_server_status="unavailable",
+            gate_outcome="RETRY_NOT_DUE",
+        )
+
+        available, reason = app.waiting_resume_gate(run)
+
+        self.assertFalse(available)
+        self.assertIn("retry-after is still active", reason)
+        self.assertIn("executor availability is not confirmed", reason)
+        self.assertIn("App Server health is not confirmed", reason)
+        self.assertIn("controller gate: RETRY_NOT_DUE", reason)
+        self.assertIn("exact-once resume gate", reason)
+
+    def test_recovery_diagnostics_are_allowlisted_bounded_and_privacy_safe(self) -> None:
+        run = ImplementationRun(
+            run_id="run-diagnostics",
+            project_name="tmp-project",
+            requirement_id="R125",
+            requirement_title="Diagnostics",
+            status="NEEDS_INSPECTION",
+            summary="",
+            error="",
+            created_at="2026-09-28T09:00:00+00:00",
+            started_at="",
+            finished_at="",
+            output_path="",
+            log_path="",
+            worker_pid=None,
+            availability={
+                "available": None,
+                "supervisor_source": "commit:abc123",
+                "process_started_at": "2026-09-28T08:00:00+00:00",
+                "policy_version": "r125-supervisor-v1",
+                "config_version": "continuity-v1",
+                "classifier_version": "r125-classifier-v1",
+                "schema_version": "r125-attempt-v1",
+                "cli_version": "0.151.0",
+                "source_after_start_drift": True,
+                "lease_token": "must-not-render",
+                "raw_output": "must-not-render",
+                "supervisor_commit": "/private/runtime/secret",
+            },
+        )
+
+        diagnostics = dict(app.recovery_diagnostic_rows(run))
+        rendered = " ".join(diagnostics.values())
+
+        self.assertEqual(diagnostics["Supervisor source"], "commit:abc123")
+        self.assertEqual(diagnostics["Source drift"], "Detected")
+        self.assertNotIn("must-not-render", rendered)
+        self.assertNotIn("/private/runtime/secret", rendered)
+        self.assertNotIn("Supervisor commit", diagnostics)
+
+    def test_recovery_event_rows_use_only_safe_workspace_projection(self) -> None:
+        run = ImplementationRun(
+            run_id="run-events", project_name="tmp-project", requirement_id="R125",
+            requirement_title="Events", status="WAITING_FOR_EXECUTOR", summary="", error="",
+            created_at="2026-09-28T09:00:00+00:00", started_at="", finished_at="",
+            output_path="", log_path="", worker_pid=None,
+            events=({"event": "executor_wait_started", "occurred_at": "2026-09-28T09:01:00+00:00", "retry_strategy": "bounded_backoff"},),
+        )
+
+        rows = app.recovery_event_rows(run)
+
+        self.assertEqual(len(rows), 1)
+        self.assertIn("Executor Wait Started", rows[0])
+        self.assertIn("bounded_backoff", rows[0])
+
+    def test_recovery_surface_has_real_mobile_compaction_hooks(self) -> None:
+        responsive = app.recovery_surface_anchor_markup(compact=False)
+        compact = app.recovery_surface_anchor_markup(compact=True)
+
+        self.assertIn('data-layout="responsive"', responsive)
+        self.assertIn('data-layout="compact"', compact)
+        self.assertIn('@media (max-width: 760px)', app.SECTION_STYLE)
+        self.assertIn(':has(.os-recovery-surface)', app.SECTION_STYLE)
+        self.assertIn("min-height: 44px", app.SECTION_STYLE)
+
     def test_recent_implementation_run_inspections_marks_stale_failures(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_file = Path(temp_dir) / "implementation_runs.json"
@@ -4987,7 +5249,7 @@ Add backlog requirements here when needed.
                 '[{"run_id":"run-2","project_name":"tmp-project","requirement_id":"R2","requirement_title":"Second","status":"FAILED","summary":"","error":"Implementation worker is no longer running, so this run was marked failed during reconciliation.","created_at":"2026-05-23T10:00:00+00:00","started_at":"2026-05-23T10:01:00+00:00","finished_at":"2026-05-23T10:02:00+00:00","output_path":"","log_path":"","worker_pid":null},{"run_id":"run-1","project_name":"tmp-project","requirement_id":"R1","requirement_title":"First","status":"FAILED","summary":"","error":"Codex execution failed with exit code 1.","created_at":"2026-05-23T09:00:00+00:00","started_at":"2026-05-23T09:01:00+00:00","finished_at":"2026-05-23T09:02:00+00:00","output_path":"","log_path":"","worker_pid":null}]'
             )
 
-            with patch("workspace.IMPLEMENTATION_FILE", temp_file):
+            with registered_projects(Path(temp_dir)), patch("workspace.IMPLEMENTATION_FILE", temp_file):
                 inspections = recent_implementation_run_inspections("tmp-project")
 
         self.assertEqual(inspections[0].run.run_id, "run-2")
@@ -5177,7 +5439,7 @@ Also ready for sprint planning.
             temp_file.write_text("[]")
             temp_log_dir = temp_root / "logs"
 
-            with patch.dict("os.environ", {"AI_BUILDER_OS_RUNTIME_ROOT": ""}), patch(
+            with registered_projects(Path(temp_dir)), patch.dict("os.environ", {"AI_BUILDER_OS_RUNTIME_ROOT": ""}), patch(
                 "workspace.REPO_ROOT", temp_root
             ), patch(
                 "workspace.IMPLEMENTATION_FILE", temp_file
@@ -5223,7 +5485,7 @@ Also ready for sprint planning.
             temp_file.write_text("[]")
             temp_log_dir = temp_root / "logs"
 
-            with patch.dict("os.environ", {"AI_BUILDER_OS_RUNTIME_ROOT": ""}), patch(
+            with registered_projects(Path(temp_dir)), patch.dict("os.environ", {"AI_BUILDER_OS_RUNTIME_ROOT": ""}), patch(
                 "workspace.REPO_ROOT", temp_root
             ), patch(
                 "workspace.IMPLEMENTATION_FILE", temp_file
@@ -5259,7 +5521,7 @@ Also ready for sprint planning.
                 '{"status":"ACTIVE","requirement_ids":["R1","R2"],"created_at":"now","started_at":"now","completed_at":"","current_requirement_id":"R2","blocked_reason":""}'
             )
 
-            with patch.dict("os.environ", {"AI_BUILDER_OS_RUNTIME_ROOT": ""}), patch(
+            with registered_projects(Path(temp_dir)), patch.dict("os.environ", {"AI_BUILDER_OS_RUNTIME_ROOT": ""}), patch(
                 "workspace.REPO_ROOT", temp_root
             ):
                 sprint = advance_active_sprint("tmp-project")

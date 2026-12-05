@@ -9,6 +9,7 @@ import selectors
 import shutil
 import subprocess
 import time
+import tomllib
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,13 +19,18 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 CODEX_EXECUTOR = "codex"
 CODEX_USAGE_LIMIT = "CODEX_USAGE_LIMIT"
 CODEX_APP_SERVER_UNAVAILABLE = "CODEX_APP_SERVER_UNAVAILABLE"
+PRE_EXECUTION_RETRYABLE = "PRE_EXECUTION_RETRYABLE"
 AVAILABILITY_SOURCE = "codex_app_server"
 WAITING_FOR_EXECUTOR = "WAITING_FOR_EXECUTOR"
 RETRY_EXIT_CODE = 75
 DEFAULT_RETRY_BUFFER_SECONDS = 60
+MAX_PRE_EXECUTION_RETRIES = 2
+NEAR_EXHAUSTION_PERCENT = 99.0
 MAX_SAFE_ERROR_CHARS = 480
 MAX_PROTOCOL_BYTES = 1_000_000
 MAX_COMPLETION_REPORT_BYTES = 64_000
+MAX_CODEX_CONFIG_BYTES = 256_000
+UNSUPPORTED_CHATGPT_MODEL = "UNSUPPORTED_CHATGPT_MODEL"
 PLAN_TYPES = {
     "free", "go", "plus", "pro", "prolite", "team", "self_serve_business_usage_based",
     "business", "enterprise_cbp_usage_based", "enterprise", "edu", "unknown", "",
@@ -150,6 +156,9 @@ class FailureClassification:
     retryable: bool
     safe_error: str
     exit_code: int | None = None
+    safe_code: str = ""
+    evidence_source: str = ""
+    requires_inspection: bool = False
 
 
 @dataclass(frozen=True)
@@ -161,6 +170,13 @@ class ManagedCompletionReport:
 
 
 @dataclass(frozen=True)
+class CodexModelSelection:
+    configured_model: str
+    selected_model: str
+    selection_reason: str
+
+
+@dataclass(frozen=True)
 class CodexExecObservation:
     """The privacy-safe subset of a ``codex exec --json`` event stream."""
 
@@ -169,6 +185,10 @@ class CodexExecObservation:
     input_tokens: int = 0
     output_tokens: int = 0
     safe_error: str = ""
+    error_category: str = ""
+    safe_code: str = ""
+    retryable: bool | None = None
+    substantive_work_began: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -177,6 +197,10 @@ class CodexExecObservation:
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "safe_error": self.safe_error,
+            "error_category": self.error_category,
+            "safe_code": self.safe_code,
+            "retryable": self.retryable,
+            "substantive_work_began": self.substantive_work_began,
         }
 
 
@@ -184,7 +208,9 @@ def parse_codex_exec_jsonl(value: str) -> CodexExecObservation:
     """Extract lifecycle metadata without retaining messages, prompts, or traces."""
     if len(value.encode("utf-8")) > MAX_PROTOCOL_BYTES:
         raise ValueError("Codex exec JSONL exceeded the safe size limit")
-    thread_id = terminal_status = safe_failure = ""
+    thread_id = terminal_status = safe_failure = error_category = safe_code = ""
+    retryable: bool | None = None
+    substantive_work_began = False
     input_tokens = output_tokens = 0
     for line in value.splitlines():
         try:
@@ -196,6 +222,19 @@ def parse_codex_exec_jsonl(value: str) -> CodexExecObservation:
         event_type = str(event.get("type", ""))
         if event_type == "thread.started":
             thread_id = safe_error(str(event.get("thread_id", "")))[:128]
+        elif event_type in {"item.started", "item.completed"}:
+            item = event.get("item")
+            item_type = str(item.get("type", "")) if isinstance(item, Mapping) else ""
+            # Startup errors and the submitted user message do not prove that
+            # model or tool work began. Unknown and model-produced item kinds
+            # remain conservative and count as substantive work.
+            if item_type not in {"error", "user_message"}:
+                substantive_work_began = True
+        elif event_type in {"command_execution.started", "command_execution.completed"}:
+            # The event names are intentionally generic and contain no event
+            # payload: recording that work started is enough for safe orphan
+            # reconciliation without retaining model output or commands.
+            substantive_work_began = True
         elif event_type == "turn.completed":
             terminal_status = "COMPLETED"
             usage = event.get("usage")
@@ -206,9 +245,129 @@ def parse_codex_exec_jsonl(value: str) -> CodexExecObservation:
             terminal_status = "FAILED"
             raw_error = event.get("error", event.get("message", ""))
             if isinstance(raw_error, Mapping):
+                error_category = safe_error(str(raw_error.get("category", raw_error.get("type", "")))).casefold()
+                safe_code = safe_error(str(raw_error.get("code", "")))[:96]
+                raw_retryable = raw_error.get("retryable")
+                retryable = raw_retryable if isinstance(raw_retryable, bool) else None
                 raw_error = raw_error.get("message", raw_error.get("code", ""))
             safe_failure = safe_error(str(raw_error))
-    return CodexExecObservation(thread_id, terminal_status, input_tokens, output_tokens, safe_failure)
+    return CodexExecObservation(
+        thread_id, terminal_status, input_tokens, output_tokens, safe_failure,
+        error_category, safe_code, retryable, substantive_work_began,
+    )
+
+
+_UNSUPPORTED_CHATGPT_MODEL_MESSAGE = re.compile(
+    r"^The '(?P<model>[A-Za-z0-9._-]{1,128})' model is not supported when using Codex with a ChatGPT account\.$"
+)
+
+
+def unsupported_chatgpt_model_name(value: str) -> str:
+    """Return the rejected model only for the exact account compatibility diagnostic."""
+    text = value.strip()
+    if text.startswith("{"):
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            return ""
+        if not isinstance(payload, Mapping):
+            return ""
+        raw_error = payload.get("error")
+        if not isinstance(raw_error, Mapping):
+            return ""
+        if int(payload.get("status", 0) or 0) != 400:
+            return ""
+        if str(raw_error.get("type", "")) != "invalid_request_error":
+            return ""
+        text = str(raw_error.get("message", "")).strip()
+    match = _UNSUPPORTED_CHATGPT_MODEL_MESSAGE.fullmatch(text)
+    return match.group("model") if match else ""
+
+
+def is_unsupported_chatgpt_model_rejection(
+    observation: CodexExecObservation | None,
+    *,
+    protocol_output: str,
+    completion_output: str = "",
+) -> bool:
+    """Recognise only the zero-token CLI sequence for an unsupported account model."""
+    if (
+        observation is None
+        or observation.terminal_status != "FAILED"
+        or observation.input_tokens != 0
+        or observation.output_tokens != 0
+        or observation.substantive_work_began
+        or completion_output.strip()
+        or not unsupported_chatgpt_model_name(observation.safe_error)
+    ):
+        return False
+    allowed = {"thread.started", "turn.started", "error", "turn.failed"}
+    saw_terminal = False
+    for line in protocol_output.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(event, Mapping):
+            return False
+        event_type = str(event.get("type", ""))
+        if event_type in {"item.started", "item.completed"}:
+            item = event.get("item")
+            if not isinstance(item, Mapping) or str(item.get("type", "")) not in {
+                "error", "user_message"
+            }:
+                return False
+        elif event_type not in allowed:
+            return False
+        if event_type == "turn.failed":
+            saw_terminal = True
+    return saw_terminal
+
+
+def read_configured_codex_model(*, home: Path | None = None) -> str:
+    root = (home or Path(os.getenv("CODEX_HOME", "") or Path.home() / ".codex")).expanduser()
+    config_path = root / "config.toml"
+    if not config_path.is_file():
+        return ""
+    if config_path.stat().st_size > MAX_CODEX_CONFIG_BYTES:
+        raise CodexAppServerError("Codex configuration exceeded the safe size limit.")
+    try:
+        payload = tomllib.loads(config_path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise CodexAppServerError("Codex configuration could not be read safely.") from exc
+    model = payload.get("model", "") if isinstance(payload, Mapping) else ""
+    value = str(model).strip()
+    if value and not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", value):
+        raise CodexAppServerError("Configured Codex model has an unsupported identifier.")
+    return value
+
+
+def select_supported_codex_model(
+    payload: Mapping[str, Any], *, configured_model: str
+) -> CodexModelSelection:
+    raw_models = payload.get("data")
+    if not isinstance(raw_models, list):
+        raise CodexAppServerError("Codex model catalog did not return a model list.")
+    models = [item for item in raw_models if isinstance(item, Mapping)]
+    offered = {
+        str(item.get("model", "")).strip()
+        for item in models
+        if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", str(item.get("model", "")).strip())
+    }
+    defaults = sorted(
+        str(item.get("model", "")).strip()
+        for item in models
+        if bool(item.get("isDefault")) and str(item.get("model", "")).strip() in offered
+    )
+    if configured_model and configured_model in offered:
+        return CodexModelSelection(configured_model, configured_model, "configured_supported")
+    if len(defaults) != 1:
+        raise CodexAppServerError("Codex model catalog did not expose one supported default model.")
+    return CodexModelSelection(
+        configured_model,
+        defaults[0],
+        "unsupported_configured_model_defaulted" if configured_model else "catalog_default",
+    )
 
 
 def parse_managed_completion_report(
@@ -471,6 +630,97 @@ def select_retry_decision(
     )
 
 
+def is_zero_work_executor_rejection(
+    observation: CodexExecObservation | None,
+    *,
+    protocol_output: str = "",
+    diagnostic_output: str = "",
+    completion_output: str = "",
+) -> bool:
+    """Return true only when the executor left no evidence that work began.
+
+    Empty protocol and completion outputs are required because unparseable
+    output cannot safely be assumed to be pre-execution. This deliberately
+    makes false negatives safer than duplicate implementation work.
+    """
+    return bool(
+        observation is not None
+        and not protocol_output.strip()
+        and diagnostic_is_non_substantive(diagnostic_output)
+        and not completion_output.strip()
+        and not observation.thread_id
+        and not observation.terminal_status
+        and observation.input_tokens == 0
+        and observation.output_tokens == 0
+        and not observation.substantive_work_began
+    )
+
+
+_PATH_ALIAS_WARNING = re.compile(
+    r"warning:\s*proceeding, even though we could not create path aliases:.*?(?:\r?\n|$)",
+    re.IGNORECASE,
+)
+
+
+def diagnostic_is_non_substantive(value: str) -> bool:
+    """Allow only empty diagnostics or the installed CLI's bounded PATH warning."""
+    remaining = _PATH_ALIAS_WARNING.sub("", value).strip()
+    return not remaining
+
+
+def safe_cli_diagnostic_code(value: str) -> str:
+    """Return one privacy-safe startup diagnostic code without retaining text."""
+    if not value.strip():
+        return "NONE"
+    if diagnostic_is_non_substantive(value):
+        return "PATH_ALIAS_WARNING_ONLY"
+    return "UNCLASSIFIED_CLI_DIAGNOSTIC"
+
+
+def near_exhausted_windows(
+    availability: CodexAvailability,
+    *,
+    threshold: float = NEAR_EXHAUSTION_PERCENT,
+) -> tuple[RateLimitWindow, ...]:
+    """Return every near-exhausted window after a contradictory rejection."""
+    return tuple(
+        window
+        for window in (availability.primary, availability.secondary)
+        if window is not None
+        and window.used_percent is not None
+        and window.used_percent >= threshold
+    )
+
+
+def select_pre_execution_retry_decision(
+    availability: CodexAvailability,
+    *,
+    retry_count: int,
+    now: datetime | None = None,
+    buffer_seconds: int = DEFAULT_RETRY_BUFFER_SECONDS,
+) -> RetryDecision:
+    """Schedule one bounded retry for a proven zero-work executor rejection."""
+    current = (now or utc_now()).astimezone(timezone.utc)
+    guarded = near_exhausted_windows(availability)
+    usable_resets = [
+        window.reset_datetime
+        for window in guarded
+        if window.reset_datetime is not None and window.reset_datetime > current
+    ]
+    if usable_resets:
+        retry = max(usable_resets) + timedelta(seconds=max(0, buffer_seconds))
+        strategy = "near_exhaustion_reported_reset"
+    else:
+        delays = (30, 120)
+        retry = current + timedelta(seconds=delays[min(max(retry_count, 0), len(delays) - 1)])
+        strategy = "pre_execution_bounded_backoff"
+    return RetryDecision(
+        retry_after=isoformat(retry),
+        strategy=strategy,
+        blocking_window_ids=tuple(window.identifier for window in guarded),
+    )
+
+
 _USAGE_LIMIT_PATTERNS = (
     re.compile(r"usage\s+limit", re.IGNORECASE),
     re.compile(r"rate\s+limit", re.IGNORECASE),
@@ -493,10 +743,13 @@ def classify_codex_failure(
     stdout: str = "",
     stderr: str = "",
     structured_category: str = "",
+    structured_code: str = "",
+    structured_retryable: bool | None = None,
+    evidence_source: str = "machine_signal",
 ) -> FailureClassification:
     structured = structured_category.strip().casefold()
     combined = "\n".join(part for part in (stderr, stdout) if part)
-    if structured in {"usage_limit", "rate_limit", "credit_limit", "plan_limit"} or any(
+    if structured_retryable is True and structured in {"usage_limit", "rate_limit", "credit_limit", "plan_limit", "capacity"} or structured in {"usage_limit", "rate_limit", "credit_limit", "plan_limit", "capacity"} or any(
         pattern.search(combined) for pattern in _USAGE_LIMIT_PATTERNS
     ):
         return FailureClassification(
@@ -506,19 +759,49 @@ def classify_codex_failure(
             # stable operational summary rather than output-derived text.
             safe_error="Codex usage limit reached.",
             exit_code=exit_code,
+            safe_code=structured_code or CODEX_USAGE_LIMIT,
+            evidence_source=evidence_source,
         )
+    if structured in {"authentication", "auth", "configuration", "malformed_invocation", "unsupported_cli", "policy"}:
+        category = {
+            "auth": "authentication_failure",
+            "authentication": "authentication_failure",
+            "configuration": "configuration_failure",
+            "malformed_invocation": "malformed_invocation",
+            "unsupported_cli": "unsupported_cli",
+            "policy": "policy_failure",
+        }[structured]
+        return FailureClassification(category, False, "Codex rejected the managed invocation.", exit_code, structured_code, evidence_source)
     if structured in {"implementation_failure", "tool_failure", "test_failure"}:
         return FailureClassification(
             category="implementation_failure",
             retryable=False,
             safe_error="Codex implementation failed.",
             exit_code=exit_code,
+            safe_code=structured_code or "IMPLEMENTATION_FAILURE",
+            evidence_source=evidence_source,
+        )
+    # Exit 2 is a transport/rejection convention, not a truthful terminal
+    # category.  The caller must consult availability before deciding whether
+    # to wait or require inspection.
+    if exit_code == 2:
+        return FailureClassification(
+            category="ambiguous_executor_rejection",
+            retryable=False,
+            safe_error="Codex rejected this attempt; executor availability must be checked.",
+            exit_code=exit_code,
+            safe_code=structured_code or "CODEX_REJECTION_AMBIGUOUS",
+            evidence_source=evidence_source,
+            requires_inspection=True,
         )
     return FailureClassification(
         category="unknown_executor_failure",
         retryable=False,
         safe_error=f"Codex exited with code {exit_code}.",
         exit_code=exit_code,
+        safe_code=structured_code or "UNKNOWN_EXECUTOR_FAILURE",
+        evidence_source=evidence_source,
+        requires_inspection=True,
     )
 
 
@@ -618,7 +901,11 @@ class CodexAppServerClient:
         detail = safe_error(restarted.stderr or started.stderr or "Codex App Server did not become healthy.")
         raise CodexAppServerError(detail)
 
-    def _proxy_payload(self) -> str:
+    def _proxy_payload(
+        self,
+        method: str = "account/rateLimits/read",
+        params: Mapping[str, Any] | None = None,
+    ) -> str:
         messages = (
             {
                 "id": 1,
@@ -629,14 +916,14 @@ class CodexAppServerClient:
                 },
             },
             {"method": "initialized"},
-            {"id": 2, "method": "account/rateLimits/read"},
+            {"id": 2, "method": method, "params": dict(params or {})},
         )
         return "".join(json.dumps(message, separators=(",", ":")) + "\n" for message in messages)
 
     def read_rate_limits(self) -> Mapping[str, Any]:
         self.ensure_healthy()
         if self.runner is subprocess.run:
-            stdout = self._read_rate_limits_live()
+            stdout = self._read_request_live("account/rateLimits/read")
             stderr = ""
             returncode = 0
         else:
@@ -665,7 +952,49 @@ class CodexAppServerClient:
             raise CodexAppServerError("Codex App Server did not return a structured rate-limit result.")
         return response
 
-    def _read_rate_limits_live(self) -> str:
+    def read_model_catalog(self) -> Mapping[str, Any]:
+        self.ensure_healthy()
+        params = {"includeHidden": False, "limit": 100}
+        if self.runner is subprocess.run:
+            stdout = self._read_request_live("model/list", params)
+            stderr = ""
+            returncode = 0
+        else:
+            result = self._run(
+                ("app-server", "proxy"),
+                input_text=self._proxy_payload("model/list", params),
+            )
+            stdout, stderr, returncode = result.stdout, result.stderr, result.returncode
+        if returncode != 0:
+            raise CodexAppServerError(safe_error(stderr or "Codex model catalog read failed."))
+        if len(stdout.encode("utf-8", errors="replace")) > MAX_PROTOCOL_BYTES:
+            raise CodexAppServerError("Codex App Server response exceeded the safe size limit.")
+        response: Mapping[str, Any] | None = None
+        for line in stdout.splitlines():
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(item, Mapping) and item.get("id") == 2:
+                if isinstance(item.get("error"), Mapping):
+                    raise CodexAppServerError(
+                        safe_error(str(item["error"].get("message", "Model catalog read failed.")))
+                    )
+                candidate = item.get("result")
+                if isinstance(candidate, Mapping):
+                    response = candidate
+        if response is None:
+            raise CodexAppServerError("Codex App Server did not return a structured model catalog.")
+        return response
+
+    def managed_model_selection(self, *, home: Path | None = None) -> CodexModelSelection:
+        return select_supported_codex_model(
+            self.read_model_catalog(), configured_model=read_configured_codex_model(home=home)
+        )
+
+    def _read_request_live(
+        self, method: str, params: Mapping[str, Any] | None = None
+    ) -> str:
         process = subprocess.Popen(
             [str(self.executable), "app-server", "proxy"],
             stdin=subprocess.PIPE,
@@ -767,7 +1096,7 @@ class CodexAppServerClient:
             )
             receive(1)
             send({"method": "initialized"})
-            send({"id": 2, "method": "account/rateLimits/read"})
+            send({"id": 2, "method": method, "params": dict(params or {})})
             receive(2)
             return "\n".join(captured)
         finally:

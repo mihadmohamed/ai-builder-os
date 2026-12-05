@@ -1742,6 +1742,26 @@
       "updated_at": "2026-09-09T08:38:48.628436+00:00",
       "source": "automatic_requirement_inference"
     },
+    "R125": {
+      "requirement_id": "R125",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [
+        "structured_output"
+      ],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using structured_output; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "high",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential.",
+        "May process sensitive or personal data; confirm privacy and retention controls."
+      ],
+      "requirement_fingerprint": "76daf0803b53d9da",
+      "updated_at": "2026-09-27T19:08:04.986193+00:00",
+      "source": "automatic_requirement_inference"
+    },
     "R117": {
       "requirement_id": "R117",
       "required": true,
@@ -1759,6 +1779,268 @@
       "updated_at": "2026-08-23T21:14:57.098091+00:00",
       "source": "automatic_requirement_inference"
     },
+    "R124": {
+      "requirement_id": "R124",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [
+        "structured_output"
+      ],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using structured_output; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "medium",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential.",
+        "May process sensitive or personal data; confirm privacy and retention controls.",
+        "May perform consequential write actions; require explicit authorization boundaries."
+      ],
+      "requirement_fingerprint": "0e63173fd429c316",
+      "updated_at": "2026-10-04T10:26:03.864353+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R126": {
+      "requirement_id": "R126",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [
+        "structured_output"
+      ],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using structured_output; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "high",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential."
+      ],
+      "requirement_fingerprint": "51bb4e20469543a2",
+      "updated_at": "2026-10-10T16:14:44.556455+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R127": {
+      "requirement_id": "R127",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using general model reasoning; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "high",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential.",
+        "May perform consequential write actions; require explicit authorization boundaries."
+      ],
+      "requirement_fingerprint": "e8efdf670a1be3bc",
+      "updated_at": "2026-10-10T16:59:32.076961+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R128": {
+      "requirement_id": "R128",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [
+        "structured_output"
+      ],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using structured_output; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "high",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential."
+      ],
+      "requirement_fingerprint": "ff3aaea4efe08961",
+      "updated_at": "2026-10-10T18:07:05.037676+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R129": {
+      "requirement_id": "R129",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [
+        "structured_output"
+      ],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using structured_output; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "high",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential."
+      ],
+      "requirement_fingerprint": "641c5b61b098d887",
+      "updated_at": "2026-10-11T16:18:01.898511+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R130": {
+      "requirement_id": "R130",
+      "required": false,
+      "surface": "none",
+      "capabilities": [],
+      "credentials": [],
+      "rationale": "No model-driven behavior is implied by the current requirement.",
+      "confidence": "high",
+      "review_reasons": [],
+      "requirement_fingerprint": "306a11fcc377b463",
+      "updated_at": "2026-10-10T18:07:05.037865+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R138": {
+      "requirement_id": "R138",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using general model reasoning; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "high",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential.",
+        "May process sensitive or personal data; confirm privacy and retention controls."
+      ],
+      "requirement_fingerprint": "be9669c65af7cbe1",
+      "updated_at": "2026-10-12T16:05:06.589332+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R136": {
+      "requirement_id": "R136",
+      "required": false,
+      "surface": "none",
+      "capabilities": [],
+      "credentials": [],
+      "rationale": "No model-driven behavior is implied by the current requirement.",
+      "confidence": "high",
+      "review_reasons": [],
+      "requirement_fingerprint": "e6edb98ed6475a32",
+      "updated_at": "2026-10-10T18:07:05.038188+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R139": {
+      "requirement_id": "R139",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [
+        "structured_output"
+      ],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using structured_output; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "high",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential.",
+        "May process sensitive or personal data; confirm privacy and retention controls."
+      ],
+      "requirement_fingerprint": "dac902114acb2aef",
+      "updated_at": "2026-10-17T15:37:40.199164+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R137": {
+      "requirement_id": "R137",
+      "required": false,
+      "surface": "none",
+      "capabilities": [],
+      "credentials": [],
+      "rationale": "No model-driven behavior is implied by the current requirement.",
+      "confidence": "high",
+      "review_reasons": [],
+      "requirement_fingerprint": "5020fb9faf353882",
+      "updated_at": "2026-10-10T18:07:05.038213+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R131": {
+      "requirement_id": "R131",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [
+        "structured_output"
+      ],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using structured_output; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "medium",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential."
+      ],
+      "requirement_fingerprint": "de18330ea71d64d3",
+      "updated_at": "2026-10-20T05:04:18.958835+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R140": {
+      "requirement_id": "R140",
+      "required": false,
+      "surface": "none",
+      "capabilities": [],
+      "credentials": [],
+      "rationale": "No model-driven behavior is implied by the current requirement.",
+      "confidence": "high",
+      "review_reasons": [],
+      "requirement_fingerprint": "d8a75e658b3605dd",
+      "updated_at": "2026-10-23T13:21:44.168621+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R132": {
+      "requirement_id": "R132",
+      "required": false,
+      "surface": "none",
+      "capabilities": [],
+      "credentials": [],
+      "rationale": "No model-driven behavior is implied by the current requirement.",
+      "confidence": "high",
+      "review_reasons": [],
+      "requirement_fingerprint": "1d14ab550d00d859",
+      "updated_at": "2026-10-10T18:07:05.038016+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R133": {
+      "requirement_id": "R133",
+      "required": true,
+      "surface": "responses_api",
+      "capabilities": [],
+      "credentials": [
+        "OPENAI_API_KEY"
+      ],
+      "rationale": "The requirement implies model-driven behavior using general model reasoning; responses_api is the smallest suitable OpenAI surface.",
+      "confidence": "medium",
+      "review_reasons": [
+        "Introduces an external model dependency and API credential.",
+        "May process sensitive or personal data; confirm privacy and retention controls."
+      ],
+      "requirement_fingerprint": "26340acf3b9ec93d",
+      "updated_at": "2026-10-10T18:07:05.038112+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R134": {
+      "requirement_id": "R134",
+      "required": false,
+      "surface": "none",
+      "capabilities": [],
+      "credentials": [],
+      "rationale": "No model-driven behavior is implied by the current requirement.",
+      "confidence": "high",
+      "review_reasons": [],
+      "requirement_fingerprint": "474b488e93189a0c",
+      "updated_at": "2026-10-10T18:07:05.038142+00:00",
+      "source": "automatic_requirement_inference"
+    },
+    "R135": {
+      "requirement_id": "R135",
+      "required": false,
+      "surface": "none",
+      "capabilities": [],
+      "credentials": [],
+      "rationale": "No model-driven behavior is implied by the current requirement.",
+      "confidence": "high",
+      "review_reasons": [],
+      "requirement_fingerprint": "a4d69d8baf542f5b",
+      "updated_at": "2026-10-10T18:07:05.038169+00:00",
+      "source": "automatic_requirement_inference"
+    },
     "R4": {
       "requirement_id": "R4",
       "required": false,
@@ -1769,7 +2051,7 @@
       "confidence": "high",
       "review_reasons": [],
       "requirement_fingerprint": "238966ba89687d7d",
-      "updated_at": "2026-09-08T06:58:25.434544+00:00",
+      "updated_at": "2026-10-10T16:59:32.076021+00:00",
       "source": "automatic_requirement_inference"
     },
     "R3": {
@@ -1786,7 +2068,7 @@
         "Introduces an external model dependency and API credential."
       ],
       "requirement_fingerprint": "d2329addec809633",
-      "updated_at": "2026-09-08T06:58:25.434584+00:00",
+      "updated_at": "2026-10-10T16:59:32.076510+00:00",
       "source": "automatic_requirement_inference"
     },
     "R2": {
@@ -1799,7 +2081,7 @@
       "confidence": "high",
       "review_reasons": [],
       "requirement_fingerprint": "95d4fd70470d1c03",
-      "updated_at": "2026-09-08T06:58:25.434595+00:00",
+      "updated_at": "2026-10-10T16:59:32.076523+00:00",
       "source": "automatic_requirement_inference"
     },
     "R82": {
@@ -1816,7 +2098,7 @@
         "Introduces an external model dependency and API credential."
       ],
       "requirement_fingerprint": "c5dbbf2296202ae2",
-      "updated_at": "2026-09-08T06:58:25.434679+00:00",
+      "updated_at": "2026-10-10T16:59:32.076586+00:00",
       "source": "automatic_requirement_inference"
     },
     "R74": {
@@ -1833,27 +2115,7 @@
         "Introduces an external model dependency and API credential."
       ],
       "requirement_fingerprint": "4fe31e9a4d4bf35f",
-      "updated_at": "2026-09-08T06:58:25.434887+00:00",
-      "source": "automatic_requirement_inference"
-    },
-    "R124": {
-      "requirement_id": "R124",
-      "required": true,
-      "surface": "responses_api",
-      "capabilities": [
-        "structured_output"
-      ],
-      "credentials": [
-        "OPENAI_API_KEY"
-      ],
-      "rationale": "The requirement implies model-driven behavior using structured_output; responses_api is the smallest suitable OpenAI surface.",
-      "confidence": "medium",
-      "review_reasons": [
-        "Introduces an external model dependency and API credential.",
-        "May perform consequential write actions; require explicit authorization boundaries."
-      ],
-      "requirement_fingerprint": "e2599c87f148d66f",
-      "updated_at": "2026-09-12T16:14:52.881016+00:00",
+      "updated_at": "2026-10-10T16:59:32.076796+00:00",
       "source": "automatic_requirement_inference"
     }
   }

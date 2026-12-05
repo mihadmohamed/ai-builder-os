@@ -3807,7 +3807,7 @@ None.
 
 ### R122 — MAC-INFRA-R2 — Add reliable local deployment integration
 
-Status: IN_PROGRESS
+Status: DONE
 Priority: HIGH
 Effort: L
 Description:
@@ -3862,13 +3862,71 @@ The completed Mac mini host remains available and operator-controlled. The initi
 Open questions:
 Before Career Coach onboarding, decide whether local production remains parallel to or replaces the existing hosted deployment. During task planning, select the smallest safe candidate-release mechanism and define the governed cross-project handoff/evidence lineage.
 
----
+### R125 — Reliable Codex interruption classification and exact-once execution recovery
 
-## Backlog (Not yet prioritised)
+Status: DONE
+Priority: HIGH
+Effort: L
+Description:
+Problem statement:
+AI Builder OS does not yet have one reliable lifecycle for every governed Codex implementation. A structured Codex execution rejection, especially exit code 2, can be reduced to a generic terminal failure even when the underlying condition is temporary usage, rate, plan, credit, or capacity exhaustion. Worker startup faults, stale processes, lost heartbeats, expired leases, and App Server uncertainty can also be conflated. This can stop approved work, produce misleading evidence, or require manual recovery.
+
+Target user:
+The Product Director and operators relying on AI Builder OS to continue governed implementation safely when Codex becomes temporarily unavailable or a managed worker is interrupted.
+
+Core job-to-be-done:
+Classify executor and worker interruptions from the strongest supported evidence, move retryable unavailability into a durable waiting state, and resume eligible work exactly once with fresh authority after availability returns, while preserving governance, privacy, and truthful terminal evidence.
+
+Desired outcome:
+Every managed Codex implementation follows one inspectable lifecycle from schedule and launch through execution, waiting, recovery, and terminal outcome. Temporary quota or capacity failures wait and resume without Product Director intervention; genuine implementation, configuration, authorization, or policy failures remain terminal and actionable.
+
+Success and acceptance evidence:
+- Define one controller-owned execution/attempt identity and lifecycle spanning QUEUED, SCHEDULED, LAUNCHING, SPAWNED, OWNED, RUNNING, WAITING_FOR_EXECUTOR, NEEDS_INSPECTION, COMPLETED, FAILED, BLOCKED, and CANCELLED, or equivalent primary states and substates.
+- Parse `codex exec --json` into bounded typed observations including terminal event type, error category, safe code, retryability, rejection type, exit code, execution stage, whether substantive work began, and supported usage/rate/plan/credit/capacity signals.
+- Preserve structured executor category and code through deterministic classification; exit code 2 alone must never decide terminality.
+- Use evidence in this order: structured JSONL, machine-readable executor signal, authoritative supported App Server status, bounded versioned signatures, then safe unknown. Do not use an LLM classifier.
+- Distinguish configuration, authentication, usage/rate/capacity, policy, unsupported CLI, malformed invocation, worker infrastructure, and unknown failures; compatibility-test the exact installed Codex version.
+- When actual execution reports supported temporary unavailability, override an optimistic preflight, suspend or release active authority safely, refresh availability, persist a retry schedule, and enter waiting without writing terminal task or implementation evidence.
+- For ambiguous non-zero exits, consult supported App Server evidence before terminal classification. App Server failure remains a bounded non-terminal infrastructure condition; unknown failure while availability is confirmed must not retry forever.
+- Enforce evidence ordering so an attempt ends, is parsed and classified, availability is refreshed when required, and only then transitions to waiting, failure, inspection, or completion. Never write FAILED and subsequently reinterpret the same attempt as waiting.
+- Waiting must survive worker death, heartbeat loss, lease expiry, supervisor restart, and Mac reboot without becoming a false implementation failure. Expired authority is replaced only after canonical revalidation; revoked or drifted authority stops safely.
+- Resume with compare-and-swap semantics: WAITING_FOR_EXECUTOR to a fresh scheduled attempt, then launch, spawn/bind, running, and terminal reconciliation. Concurrent supervisor or manual wakeups must create at most one worker.
+- Revalidate requirement eligibility, task and requirement fingerprints, request lineage, repository identity, terminal-evidence absence, mockup or approval gates, and conflicting execution before every resume. Persist typed gate failures.
+- Diagnose dead, stale, zombie, reused-PID, mismatched-identity, scheduled-unclaimed, claimed-unspawned, spawned-unbound, bound-not-running, lost-running, and interrupted-wait states using run, attempt, launch, heartbeat, observable process identity, App Server, and canonical evidence. PID alone never authorizes recovery.
+- Apply bounded startup grace and typed WORKER_IMPORT_FAILED, WORKER_STARTUP_FAILED, and WORKER_BIND_FAILED outcomes, including clean-subprocess validation of repository root, source path, registry, runtime root, Codex executable, required user-home context, and configured overrides.
+- Derive the latest usable reset time across supported exhausted windows with a safety buffer and bounded jittered backoff. Do not consume reset credits or create tight retry loops.
+- Provide supported App Server health/start/restart behavior; persist CODEX_APP_SERVER_UNAVAILABLE with bounded rechecks when it cannot be consulted.
+- Aggregate bounded supervisor-cycle counts for projects, runs, waiting, due, scheduled, checks, resumed, skipped, rejected, launches, and failures without unbounded idle history.
+- Emit typed actionable skip reasons including NOT_WAITING, RETRY_NOT_DUE, CODEX_STILL_UNAVAILABLE, APP_SERVER_UNAVAILABLE, CANONICAL_STATE_CHANGED, TERMINAL_EVIDENCE_EXISTS, ATTEMPT_ALREADY_CLAIMED, CONFLICTING_EXECUTION, WORKER_ALREADY_ACTIVE, RESUME_GATE_FAILED, and SPAWN_FAILED.
+- Retain only bounded privacy-safe execution category, code, stage, retryability, evidence source, App Server state, timing, and final transition. Do not persist prompts, transcripts, credentials, account identifiers, lease tokens, cookies, hidden reasoning, or unbounded output.
+- Never produce blank terminal diagnostics; derive or preserve a safe category and actionable summary from authoritative controller evidence.
+- Add a governed known-defect recovery path for exact historical runs with no completed product outcome: inspect evidence, revalidate fingerprints, supersede stale authority, issue a fresh bounded retry, and preserve history without direct runtime JSON edits. Do not reopen genuine implementation, test, validation, cancellation, or policy failures.
+- The Control Panel must distinguish Waiting automatically, Needs inspection, Needs fresh authorization, Failed implementation, and Worker infrastructure failure, and show project, requirement, execution/attempt, executor, safe category, last attempt, expected retry, App Server state, gate outcome, and available operator action.
+- Retry-now must refresh supported availability, respect retry-after unless explicitly and safely forced, never bypass validation or coordination, and report why no launch occurred. Remove any misleading force behavior that cannot meet this contract.
+- Expose supervisor source/commit, process start, policy/config versions, and source-after-start drift, with safe reload after updates and no duplicate workers.
+- Deterministic tests cover structured usage exit 2, unfamiliar rate text, optimistic preflight followed by rejection, ambiguous exits under exhausted/available/App-Server-unavailable states, evidence ordering, suspension before wait, dead/zombie/reused PID states, startup grace and clean imports, missing source paths, expired leases, canonical drift, terminal-evidence races, concurrent wakeups, reset/backoff, bounded diagnostics, known-defect recovery, genuine-failure rejection, and installed-version/reload compatibility.
+- Perform a mocked Codex/App Server integration suite and one real read-only installed standalone CLI compatibility check without manufacturing quota exhaustion.
+- Preserve the 24–25 September natural interruption attempts as evidence that waiting, reset scheduling, and fresh-attempt claiming occurred and that an unrelated pending-proposal gate prevented successful continuation. Accept the diagnosed gate removal, focused regression coverage, compilation, compatibility, privacy checks, and Product Director evidence waiver as sufficient closure evidence. Record explicitly that a successful post-fix naturally occurring unattended production cycle was not observed and remains residual uncertainty; never represent the waived proof as completed.
+
+Constraints:
+- Preserve deterministic controller ownership of requests, claims, locks, approvals, canonical state, terminal evidence, and resume decisions. Use existing ImplementationRun, CodexWorkRequest, atomic persistence, App Server client, classifier, supervisor, and managed worker rather than an independent queue or authority system.
+- Require Architect review before task derivation to settle state/event ownership, initial transaction boundaries, evidence ordering, structured-error contract, App Server boundary, orphan handling, startup grace, exact-once resume, stale leases, legacy migration, governed terminal recovery, supervisor version/reload, and installed CLI compatibility.
+- Do not call the OpenAI Agents SDK/API, add API fallback, expose App Server, weaken approval or implementation gates, reuse expired lease credentials, edit runtime JSON directly, fabricate quota exhaustion, or retry without bounds.
+- Preserve R4/R122 code-2 and R119 wait/resume/reconciliation history as regression evidence. Preserve R116 legacy unowned work without treating it as fresh authority.
+- Any material user-facing Control Panel changes must begin with rendered desktop/mobile mockups and a functionality-preservation map, followed by explicit Product Director mockup approval before implementation.
+
+Out of scope:
+Ollama or local-model routing; OpenAI API fallback; reset-credit automation; arbitrary interactive conversation resumption; weaker governance gates; unlimited retry; reopening every historical failure; public App Server access; GUI automation; private endpoint reverse engineering; unrelated Execution Manager routing; and unrelated requirement deployment.
+
+Assumptions:
+The Product Director accepts the residual uncertainty created by not observing a successful post-fix naturally occurring unattended production cycle and chooses to close R125 using the existing natural interruption evidence, diagnosed defect, implemented fix, deterministic verification, and compatibility evidence.
+
+Open questions:
+None. The evidence waiver is an explicit Product Director decision and must remain visible in canonical history.
 
 ### R117 — Bootstrap targeted context architecture only from evidence
 
-Status: BACKLOG
+Status: DONE
 Priority: HIGH
 Effort: M
 Description:
@@ -3907,21 +3965,23 @@ The selected component remains intentionally unresolved until experiment evidenc
 
 ### R124 — Reconcile legacy zero-number scaffold tasks
 
-Status: BACKLOG
-Priority: MEDIUM
-Effort: S
+Status: DONE
+Priority: HIGH
+Effort: M
 Description:
 Problem statement:
 Projects created by an earlier scaffold may contain a legacy Task 0 linked to nonexistent R0. The current controller still selects that task as the next action, but PM task updates reject non-positive task numbers and implementation evidence requires a known requirement. This leaves an otherwise completed project in a false unfinished state with no governed reconciliation path.
 
+During R124 delivery, a second controller dead-end was demonstrated: a managed implementation can remain bound to a future retry-after after the Product Director consumes an available Codex reset credit and fresh supported App Server evidence shows all blocking usage windows are clear. The existing refresh is truthful but cannot reschedule or launch, leaving authorized work unnecessarily stranded.
+
 Target user:
-Product Directors and operators maintaining projects created by older AI Builder OS scaffolds.
+Product Directors and operators maintaining projects created by older AI Builder OS scaffolds and governed managed implementations recovering from temporary Codex unavailability.
 
 Core job-to-be-done:
-Safely reconcile a legacy zero-number scaffold task using attributable validation evidence, without directly editing canonical files, inventing a requirement, renumbering history, or bypassing controller claims and approvals.
+Safely reconcile a legacy zero-number scaffold task using attributable validation evidence, and safely resume the same waiting managed implementation after an operator-consumed reset credit is independently verified, without directly editing canonical/runtime files, inventing a requirement, duplicating workers, renumbering history, or bypassing controller claims and approvals.
 
 Desired outcome:
-Completed projects no longer surface obsolete Task 0 work, while canonical history records exactly why and how the legacy task was retired or reconciled.
+Completed projects no longer surface obsolete Task 0 work, and authorized managed work can resume promptly after verified availability returns, while canonical history records exactly why and how each transition occurred.
 
 Success and acceptance evidence:
 - The controller detects a zero-number task whose requirement IDs do not resolve to canonical requirements and classifies it as a legacy scaffold record rather than executable delivery.
@@ -3931,22 +3991,669 @@ Success and acceptance evidence:
 - Normal positive-number tasks, known requirement links, one-active-requirement behavior, implementation claims, PM proposals, and completion evidence remain unchanged.
 - A regression fixture matching career-coach-assistant proves Task 0 no longer produces a false Engineer recommendation after reconciliation.
 - Negative tests reject arbitrary zero-number creation, active genuine work, missing evidence, unknown task mutations, and direct completion without the governed operation.
+- A separate exact Product Director action may request early rescheduling only for the same `WAITING_FOR_EXECUTOR` logical run after the reset credit has been consumed externally.
+- The controller performs a fresh supported App Server availability read at decision time and rejects the action if any usage window remains blocking, App Server health is unavailable, the run is no longer waiting, or requirement/task/request lineage, hashes, authorization, or ownership has drifted.
+- A successful action atomically records attributable history, makes the existing run eligible now, and uses the normal compare-and-swap resume/launch path; it never creates a second logical run, bypasses one-active-run coordination, consumes reset credits, or blindly replays substantive work.
+- Concurrent or repeated approvals are idempotent: at most one fresh worker attempt is launched and stale/replayed actions return the existing state.
+- Focused tests cover verified availability, unavailable/blocked windows, stale hashes, changed status, concurrent replay, App Server failure, and preservation of the original scheduled retry when validation fails.
 
 Constraints:
-- Preserve canonical requirements, completed task evidence, append-only history, and existing project identity.
+- Preserve canonical requirements, completed task evidence, append-only history, existing project identity, managed-run lineage, and one-active-run coordination.
 - Do not create a fake R0 requirement or relink the legacy task to an unrelated completed requirement.
-- Do not permit general task deletion, renumbering, or PM completion claims.
-- Keep reconciliation deterministic, auditable, idempotent, and scoped to verified legacy scaffold records.
-- Do not change API billing, executor routing, publication, deployment, or approval boundaries.
+- Do not permit general task deletion, renumbering, PM completion claims, arbitrary retry-after editing, or generic force-resume.
+- Keep reconciliation and early rescheduling deterministic, auditable, idempotent, and scoped to their exact verified records.
+- Reset-credit consumption remains a deliberate external Product Director action and is never automated.
+- Do not use direct runtime JSON edits, API billing, publication, deployment, or unrelated executor-routing changes.
 
 Out of scope:
-General task deletion; bulk task renumbering; reopening completed requirements; changing ordinary task status semantics; editing the Career Coach application; deployment; and cleanup of valid unfinished tasks.
+General task deletion; bulk task renumbering; reopening completed requirements; changing ordinary task status semantics; editing the Career Coach application; deployment; cleanup of valid unfinished tasks; automatic reset-credit consumption; generic retry bypasses; resuming genuine failures; or replay after substantive-work ambiguity.
 
 Assumptions:
-The existing TaskBlock format can represent a terminal legacy state or an equivalent controller-owned reconciliation marker without destructive migration.
+The existing TaskBlock format can represent a terminal legacy state or an equivalent controller-owned reconciliation marker without destructive migration. Existing managed-run compare-and-swap and lineage checks can be reused for the narrowly governed verified-availability reschedule.
 
 Open questions:
-None blocking requirement creation.
+None blocking this urgent amendment.
+
+### R126 — Guarantee complete lineage in bounded PM task-plan evidence
+
+Status: DONE
+Priority: HIGH
+Effort: M
+Description:
+Problem statement:
+The R116 target-aware PM task-plan evidence candidate can silently lose the exact evidence it is meant to preserve. It scans only the newest 200 canonical history events before relevance selection, then applies a global newest-first 12-reference cap without reserving mandatory approval or authorization anchors. Older target evidence or lineage events can therefore disappear while the packet still appears valid, and its omission count cannot distinguish unrelated history from relevant or lineage loss.
+
+Target user:
+Product Directors, Product Managers, and OS Learning operators who rely on bounded task-plan evidence to be relevant, privacy-safe, auditable, and comparable.
+
+Core job-to-be-done:
+Build a bounded PM task-plan evidence packet from complete canonical history that always retains provable target and authorization lineage, or fails closed with an explicit reason when that lineage cannot fit or be proven.
+
+Desired outcome:
+Task-plan evidence remains small and privacy-safe without silently dropping governance-critical anchors, and future optimisation runs are measured under a distinct, comparable v2 capability contract before any adoption decision.
+
+Success and acceptance evidence:
+- Target-aware selection considers complete canonical product history before bounding returned references; an arbitrary newest-N pre-scan cannot hide older target or approval evidence.
+- Selection builds deterministic exact-ID target and multi-hop proposal, request, run, and authorization lineage; R1 never matches R11.
+- The bounded output reserves the latest exact approved authorization and its required linked source or request anchors for each target, then fills remaining capacity newest-first with deterministic tie ordering.
+- When mandatory anchors exceed the supported cap, are malformed, or cannot be proven, the source fails closed with an explicit unavailable or lineage-overflow reason instead of silently truncating.
+- Returned output remains bounded to at most 12 privacy-filtered references and exposes only reviewed safe fields plus typed relationship provenance; raw prompts, transcripts, tool output, lease material, secrets, bearer strings, email addresses, and absolute private paths never appear.
+- Evidence metadata distinguishes total source count, scanned count, relevant count, relevant omissions, lineage omissions, source truncation, exact payload bytes, and measurement provenance so omission behavior is decision-auditable.
+- The policy is versioned as target-aware-newest-first.v2 and increments only the PM task_plan capability marker; v1 and v2 runs, baselines, and retained artifacts are never pooled.
+- Legacy and v1 evidence packets remain readable, canonical history is not rewritten, top-level source hashes and explicit unavailable-source states remain unchanged, and non-task-plan PM modes preserve their existing behavior.
+- Focused regression coverage proves target history older than 200 events, authorization older than more than 12 newer target events, multi-hop lineage, mandatory-cap overflow, deterministic timestamp ties, exact requirement-ID matching, malformed timestamps, relevant versus unrelated omission counts, privacy redaction, legacy packet loading, byte reproducibility, unavailable sources, and v1/v2 baseline separation.
+- Operational adoption remains inconclusive until five compatible v2 task-plan runs each retain 1.0 quality, guardrail, and success scores, reduce attributable evidence bytes by at least 50%, and collectively improve median active latency by at least 20% with task complexity and specialist consultation disclosed as confounders.
+
+Constraints:
+- Keep evidence selection and failure policy controller-owned; do not move authority into prompts, UI logic, or model judgment.
+- Preserve R116 and R117 as immutable DONE history and preserve all existing append-only evidence.
+- Do not broaden into a general retrieval rewrite, change effective PM model or tool routing, or treat payload reduction alone as adoption proof.
+- Do not invoke the OpenAI Agents SDK, consume API tokens, start a paid or live experiment, deploy, publish, or perform external actions as part of requirement creation.
+- Any future operational experiment or adoption decision remains separately governed and must use compatible v2 evidence only.
+
+Out of scope:
+Reopening or rewriting R116/R117; UI or navigation changes; prompt redesign; broad context-packet compilation; automatic experiment execution; API-backed model comparison; retrospective reclassification of v1 runs; canonical-history migration; deployment; publication; or external system changes.
+
+Assumptions:
+Complete-history relevance can be evaluated deterministically with a reverse scan or privacy-safe controller index while keeping the returned packet bounded. The 12-reference output cap remains viable when mandatory-lineage overflow fails closed.
+
+Open questions:
+None blocking this bounded correction.
+
+### R127 — Eliminate nested project-lock deadlocks in controller transactions
+
+Status: DONE
+Priority: HIGH
+Effort: M
+Description:
+Problem statement: Controller operations can invoke helpers that acquire the same project-scoped file lock while the caller already owns it. The confirmed retirement-proposal approval path self-deadlocks indefinitely instead of completing or failing, and the same composition pattern can affect other controller transactions.
+
+Target user: Product Directors and operators who need deterministic workflow progression, plus maintainers who need reliable controller tests and transaction boundaries.
+
+Core job-to-be-done: Allow controller operations to compose project-scoped mutations safely under a single, explicit lock-ownership contract without self-deadlocking, while preserving cross-process mutual exclusion, atomic state changes, rollback, idempotency, and append-only evidence.
+
+Desired outcome: Retirement approval and every audited nested project-lock call path complete or fail deterministically within bounded time. The controller retains one-at-a-time per-project mutation safety across processes and does not introduce torn state, duplicate evidence, or semantic regressions.
+
+Success and acceptance evidence:
+- Define and document a controller-owned project-lock/transaction contract that distinguishes lock-owning entry points from helpers safe to call while the lock is already held; same-project nested operations cannot block on their own lock.
+- Fix the confirmed retirement flow so approve_pm_proposal can apply a retirement proposal atomically and return without hanging when retire_requirement checks implementation state.
+- Audit controller, workspace, and storage call graphs for paths where code holding project_lock calls a helper that may acquire the same project lock, and remove or safely compose every identified unsafe nested acquisition within scope.
+- Preserve project-scoped cross-process mutual exclusion and one-at-a-time mutation. The solution must not disable locking, replace it with an unsafe thread-local-only shortcut, broaden it into an unnecessary global lock, delete lock files, force-unlock another owner, or depend on polling.
+- Preserve failure atomicity: exceptions during approval or nested mutation leave requirements, tasks, proposal state, runtime implementation state, and history consistent with existing rollback guarantees, with no partial retirement or duplicate history.
+- Add deterministic regression tests covering the confirmed retirement approval, representative nested helper composition, idempotent replay, exception rollback, and concurrent cross-process contention.
+- Time-bound the deadlock regressions so a recurrence produces a clear test failure rather than hanging the test suite; verify no leaked lock ownership or file descriptors remain after success or failure.
+- Preserve behavior for ordinary PM proposal approval, requirement/task mutations, implementation-run reconciliation, external approval state, and append-only product history unless an explicit compatibility change is separately approved.
+- Focused controller/storage/workspace/retirement tests pass, and broad unit discovery progresses beyond the previously hanging retirement test. Any unrelated pre-existing failures are reported separately and do not weaken the deadlock acceptance evidence.
+- Record implementation evidence that identifies the selected lock-composition mechanism, the audited nested call sites, files changed, focused and broad test commands, and any residual lock risks.
+
+Constraints: Keep the system local-first, file-backed, controller-owned, and per-project. Preserve fcntl-backed cross-process safety, public controller semantics, atomic file writes, idempotency behavior, and unrelated worktree changes. Do not use the optional API-billed Agents SDK. No deployment, publication, or UI work is authorized by this requirement.
+
+Out of scope: Distributed locking, database migration, a global transaction-system rewrite, unrelated performance optimization, dashboard redesign, public deployment, and remediation of unrelated pre-existing test failures.
+
+Assumptions: The project lock remains the correct concurrency boundary. The implementation mechanism is an architecture decision, but it must be explicit, auditable, and proven safe both for nested same-process calls and competing processes.
+
+Open questions: None blocking requirement approval; the derived architecture/task plan must select and justify the mechanism before implementation.
+
+### R128 — Build a content-addressed context engine
+
+Status: DONE
+Priority: HIGH
+Effort: L
+UI Runtime: streamlit
+Description:
+Problem statement:
+AI Builder OS can measure parts of active context, but it does not yet assemble, cache and deliver minimal role-specific context as a governed product capability. Repeated runs can reload overlapping instructions, product evidence, repository material and tool results, increasing local-model difficulty, Codex consumption and latency while making omissions and staleness hard to diagnose.
+
+Target user:
+Product Directors, operators and governed PM, Architect, Engineer, QA and OS Learning workflows that need complete but economical context.
+
+Core job-to-be-done:
+Build the smallest trustworthy context package needed for a specific role, mode and work identity; preserve source attribution and privacy; expand only when evidence shows insufficiency; and reuse unchanged material safely.
+
+Desired outcome:
+Every eligible execution receives a versioned, content-addressed context manifest whose contents, omissions, size, freshness, privacy class and provenance are inspectable. Context volume falls without reducing successful quality-controlled outcomes.
+
+Success and acceptance evidence:
+- Define one controller-owned ContextPackage contract containing project, requirement, task, role, mode, capability and source-hash identity; selected references; exclusions; size units; privacy classes; freshness; retrieval policy; budget; expansion lineage; and compatibility version.
+- Build a local index across canonical requirements, tasks, rules, memory, decisions, implementation evidence, tests, repository symbols and dependency relationships without making the index canonical truth.
+- Support exact, graph-aware and locally computed semantic retrieval where each result retains its authoritative source and local embeddings never cause cross-project or privacy-boundary leakage.
+- Create role- and mode-specific selection policies with mandatory lineage anchors, explicit context budgets, deterministic ordering and fail-closed behavior when required material cannot fit or is unavailable.
+- Use content hashes to reuse unchanged packages and safe derived summaries; invalidate incrementally when a source, policy, capability or privacy classification changes.
+- Deduplicate overlapping instructions and evidence while retaining precedence, conflicts and supersession lineage; never silently summarize away an active constraint or approval boundary.
+- Support bounded expansion when an executor reports insufficient context, recording the reason and newly added evidence without unbounded cumulative conversation growth.
+- Keep complete prompt visibility distinct from measured OS contributions; do not label characters as tokens or infer unavailable host-managed context.
+- Provide an operator surface showing package composition, provenance, cache reuse, budget, exclusions, conflicts, expansions and measured outcome effects without exposing raw private context unnecessarily.
+- Compare baseline and candidate workflows using success, deterministic quality, guardrails, retries, latency, measured context bytes, available token/cache evidence and downstream rework. Token or byte reduction alone cannot justify adoption.
+- Automated tests cover stale hashes, source precedence, conflicts, privacy isolation, required-lineage overflow, deterministic retrieval, cache invalidation, semantic-index failure, expansion bounds, legacy compatibility and telemetry failure isolation.
+- Because this materially changes an operator-visible workflow, the first task must deliver rendered desktop/mobile mockups for affected states plus a functionality-preservation map and obtain explicit Product Director approval before application implementation.
+
+Constraints:
+Extend R107-R117 and R126 rather than replacing their telemetry, evidence-selection, provenance or learning contracts. Keep canonical Markdown and controller records authoritative. Local indexes, embeddings and caches are derived and rebuildable. Preserve approval, executor, lease and external-action boundaries. Use Codex-native and local execution by default; do not invoke the Agents SDK or paid API evaluation without separate authority. Do not persist prompts, hidden reasoning, credentials, lease tokens or unrelated private content.
+
+Out of scope:
+Fine-tuning models, changing production routing policy, autonomous promotion, a hosted vector database, cross-organisation knowledge sharing, or claiming complete host-prompt measurement.
+
+Assumptions:
+The local machine can maintain bounded rebuildable indexes and optional local embeddings. Existing context attribution and capability-version evidence can provide the baseline.
+
+Open questions:
+None blocking approval; architecture and the mockup task must settle index boundaries, package schema, invalidation and operator presentation before implementation.
+
+### R129 — Create an adaptive local intelligence fabric
+
+Status: DONE
+Priority: HIGH
+Effort: L
+UI Runtime: web_app
+Description:
+Problem statement:
+R120 provides a local executor tier, but a configured model and static eligibility policy cannot capture the different quality, latency, memory and rework characteristics of local models across task types. Local execution can be falsely cheap when correction, escalation or downstream rework is ignored.
+
+Target user:
+Operators seeking dependable local-first execution and maintainers governing model capability and privacy.
+
+Core job-to-be-done:
+Continuously establish which locally hosted model and configuration can complete each bounded task type to the required quality, then expose only evidence-qualified capabilities to the central execution manager.
+
+Desired outcome:
+AI Builder OS operates a replaceable, hardware-aware local model portfolio whose eligibility is based on measured successful outcomes, not provider claims or model size. Its operator experience is delivered as a bounded route in the existing deployment web application, contributing to the longer-term OS dashboard web migration without modifying the current Streamlit dashboard.
+
+Success and acceptance evidence:
+- Before managed R129 delivery proceeds, reconcile an obsolete NEEDS_INSPECTION continuity run only when its exact queue request has an immutable first terminal COMPLETED outcome backed by a matching completed controller implementation and evidence for the same requirement; mark the obsolete continuity state SUPERSEDED without rewriting queue history or original run lineage.
+- The urgent reconciliation is atomic, idempotent and concurrency-safe; it records privacy-safe replacement lineage, becomes a no-op on replay, and fails closed for missing or mismatched evidence, non-completed terminal outcomes, live workers, substantive unmatched output, source drift or ambiguous lineage.
+- Before a managed Codex launch, validate that any explicitly selected model is supported by the active Codex account and installed client; otherwise use only a supported configured/default Codex-native model or fail closed before work begins.
+- Recognise the exact account/model incompatibility rejection as pre-execution only when an allowlisted structured diagnostic, zero input/output tokens, no item or command execution events, no completion output and no live worker all agree; a thread-start and terminal error alone must not falsely imply implementation work.
+- Terminally reconcile the affected rejected R129 attempt without claiming completed implementation, preserve its original attempt and queue lineage, and issue at most one fresh retry with current source hashes and a new retry identity under the existing approved R129 authorization.
+- Keep the compatibility recovery atomic, idempotent, concurrency-safe and privacy-safe; fail closed for tokens, item or command events, completion output, unrecognised diagnostics, source drift, stale authorization, live workers or ambiguous evidence.
+- Register multiple local generation, code, embedding and reranking model profiles with stable identity, version, quantisation, context, tool/schema support, privacy class and hardware requirements.
+- Maintain task-type capability profiles for structured extraction, requirement transformation, summarisation, repository exploration, failure classification, review and bounded editing.
+- Evaluate schema validity, groundedness, tests, quality, guardrails, latency, memory pressure, correction attempts, escalation, downstream rework and cost per successful outcome where measurable.
+- Discover local hardware capacity, bound concurrent loading, manage warm-model reuse and unload safely without making machine-specific state canonical.
+- Require shadow evaluation and sufficient comparable evidence before route eligibility; automatically suspend or demote eligibility after material quality, safety or reliability regression.
+- Keep permissions, tools, context ceilings and risk limits explicit per capability. A local model cannot expand its own scope, tools or model size.
+- Preserve typed fallback to deterministic or Codex tiers and record the concrete reason for every escalation without ping-pong routing.
+- Provide an operator-visible capability matrix, evidence sufficiency, drift, resource pressure and routing eligibility without private prompt disclosure.
+- Implement the approved operator surface in the existing deployment web application with desktop/mobile fidelity, preserved Deploy behavior and no R129 changes to the Streamlit dashboard.
+- Verify real local inference for supported profiles plus deterministic mocked failure, model-change, memory-pressure and unavailable-runtime cases.
+
+Constraints:
+Use the existing R120 Executor and ExecutionManager contracts. Keep local services bound to approved local interfaces. Model download, licensing acceptance and material storage expansion require separately reviewed operator action where applicable. Quality and governance outrank nominal cost. No API-backed execution or unrestricted autonomous tools.
+
+Host the R129 operator surface in the existing deployment web application. Preserve the current Streamlit dashboard unchanged and preserve existing web deployment, recovery, preflight, log and history behavior. A broader OS-dashboard migration requires separate governed scope.
+
+The urgent continuity repairs must use controller-owned locked transitions and canonical immutable history. They must not directly edit runtime JSON, reopen R124, replace a first terminal queue outcome, create a general force-close or blind-replay mechanism, discard unmatched substantive work, or create duplicate logical R129 implementation runs. Managed fallback must remain Codex-native and must not silently enter Agents SDK/API mode.
+
+Out of scope:
+Local fine-tuning, public or LAN model serving, self-selected permissions, automatic unreviewed model downloads, replacement of Codex for tasks without evidence-qualified local capability, implementation of this surface in Streamlit, migration of unrelated OS dashboard routes into the web application, or general recovery of arbitrary executor failures.
+
+Assumptions:
+The initial Apple silicon environment can host a small bounded portfolio, with profiles disabled when hardware or licensing requirements are unmet. The existing deployment web application remains the approved host shell for this bounded route.
+
+Open questions:
+None blocking this exact managed-executor compatibility amendment; the approved mockup gate defines the route and preservation contract before application implementation.
+
+### R130 — Compile governed work into hybrid execution graphs
+
+Status: DONE
+Priority: HIGH
+Effort: XL
+UI Runtime: web_app
+Description:
+Problem statement:
+Routing an entire work request to one executor wastes capable deterministic and local execution on tasks containing only a few difficult operations. Interruptions can also cause already-completed reasoning, inspection or validation to be repeated.
+
+Target user:
+Product Directors and operators seeking lower Codex consumption and more reliable long-running delivery.
+
+Core job-to-be-done:
+Compile an approved task into a durable graph of typed, verifiable operations and route each operation to the lowest evidence-qualified executor while preserving one authoritative workflow outcome.
+
+Desired outcome:
+Deterministic workers, local models and Codex collaborate at operation granularity; only uncertain or failed nodes escalate, completed nodes survive interruption, and the graph remains governed and inspectable.
+
+Success and acceptance evidence:
+- Define typed graph, node, dependency, input, output, risk, tool, schema, executor, validation, retry, escalation and checkpoint contracts bound to approved requirement/task lineage.
+- Prefer deterministic compilation for known workflow patterns and allow bounded local-model decomposition only when schema, completeness and risk checks pass; otherwise route to governed planning.
+- Route each node independently through R120/R129 eligibility while retaining one controller-owned execution identity and terminal outcome.
+- Escalate only the insufficient node and its necessary context; prevent self-escalation, tier ping-pong, duplicate side effects and authority widening.
+- Checkpoint content-addressed node outputs so restart and quota recovery reuse valid completed work after source, policy and dependency revalidation.
+- Run genuinely independent read-only nodes concurrently under explicit resource and context budgets; serialize mutations and approval-bound actions.
+- Treat all model output as untrusted until node-specific validation succeeds.
+- Show graph status, executor use, checkpoints, escalations, critical path, cost and failure boundary to operators.
+- Demonstrate meaningful reduction in Codex work or repeated execution across representative workflows without quality, safety, latency or rework regression.
+- Test cycles, incomplete decomposition, stale inputs, concurrent nodes, mutation ordering, partial failure, interruption, retry, escalation and exact-once terminal reconciliation.
+
+Constraints:
+Preserve controller authority, implementation claims, one active requirement, approvals, mockup gates, repository boundaries and external-action gates. Do not create a second task system or allow an executor to authorize new graph scope. API mode remains explicit opt-in.
+
+Out of scope:
+Arbitrary autonomous project decomposition, distributed compute, simultaneous conflicting repository writers, or bypassing human product decisions.
+
+Assumptions:
+R128 context packages and R129 capability profiles provide the bounded inputs and eligibility evidence required for safe granular routing.
+
+Open questions:
+None blocking backlog capture; architecture review is mandatory before task derivation.
+
+### R138 — Deploy the AI Builder OS web console for private phone access
+
+Status: DONE
+Priority: HIGH
+Effort: M
+UI Runtime: web_app
+Description:
+Problem statement:
+The completed R128-R130 web operations surfaces are available only in the working repository and a temporary development preview. The Mac's reboot-safe deployment-console service still runs an older release, so an authorised phone using the existing private Tailscale route cannot view the new execution-graph workspace.
+
+Target user:
+The Product Director using an authorised phone to inspect AI Builder OS away from the Mac.
+
+Core job-to-be-done:
+Install the current verified AI Builder OS deployment web application as a versioned, reboot-safe private Mac service and make its existing Operations surfaces reachable through the established Tailscale/Caddy deployment-console route.
+
+Desired outcome:
+The Product Director can open the private deployment-console URL on an authorised phone, navigate to the execution-graph and local-intelligence workspaces, and retain access after logout or reboot without running Codex, Terminal, a development server, or exposing the service publicly.
+
+Success and acceptance evidence:
+- Build the production React application and narrow FastAPI surface from one exact source snapshot and record a privacy-safe release/content identity.
+- Install a new versioned deployment-console release using the existing per-user LaunchAgent and atomic current-release pointer; do not run the temporary port-4177 preview as production.
+- Preserve the established private Caddy/Tailscale `/deployments/` boundary and existing loopback application bind; add no public, router-forwarded, or unauthenticated LAN exposure.
+- The production health endpoint succeeds and the execution-graph endpoint returns a controller-read-only bounded projection rather than 404.
+- The phone route loads the existing deployment, local-intelligence and execution-graph surfaces, including responsive navigation and exception/detail states, without exposing prompts, credentials, lease tokens, private paths or hidden reasoning.
+- Failed build, service start, route validation or post-switch health leaves or restores the currently installed release; rollback identity and bounded evidence are retained.
+- The service returns after Mac logout and reboot without Codex, VS Code or Terminal; an authorised phone over Tailscale can load the stable route.
+- Existing Hearth, Career Coach, Caddy, Tailscale and other hosted application routes remain unchanged and healthy.
+
+Constraints:
+Use the existing deployment-console host runtime, LaunchAgent, Caddy and Tailscale boundary. Treat installation, Caddy reload and release-pointer promotion as one exact externally approved Mac action. Preserve controller authority and the R130 observation-only UI boundary. Keep secrets and private hostnames outside canonical product files and logs. Verify before switching and retain the prior release for rollback. No Agents SDK/API execution.
+
+Out of scope:
+Public internet exposure, a new remote-access system, Streamlit deployment changes, Hearth changes, unrelated dashboard migration, production graph auto-routing, mobile-native application work, or deployment of other projects.
+
+Assumptions:
+The existing Mac LaunchAgent and private `/deployments/` Caddy/Tailscale route are healthy and remain the approved access boundary. The authorised phone is already connected to the same Tailnet.
+
+Open questions:
+None blocking requirement approval. The exact host action and release identity must still receive separate external-action approval immediately before installation.
+
+### R136 — Make next-action routing reconcile terminal workflow state
+
+Status: DONE
+Priority: MEDIUM
+Effort: M
+Description:
+Problem statement:
+The controller can recommend a completed specialist review for a resolved signal after later reconciliation and delivery have satisfied or superseded that path. This undermines truthful routing and can create duplicate work.
+
+Target user:
+Operators and autonomous controller workflows relying on next-action guidance.
+
+Core job-to-be-done:
+Return only genuinely actionable work after reconciling request, review, diagnosis, signal, proposal, requirement and implementation terminal state.
+
+Desired outcome:
+Completed, resolved, retired, superseded and already-satisfied work never resurfaces; idle state and eligible backlog choices are reported honestly.
+
+Success and acceptance evidence:
+- Reconcile canonical and runtime terminal identities before selecting next action.
+- Suppress completed reviews, resolved signals, superseded proposals and satisfied prerequisites without deleting history.
+- Return truthful idle or eligible backlog state when no action exists.
+- Keep reconciliation idempotent and prevent duplicate requests, diagnoses, reviews or proposals.
+- Cover the exact R116/R126 lineage plus stale pointers, partial completion, mismatched identity and concurrent calls.
+
+Constraints:
+Preserve append-only history and fail closed on ambiguous lineage. Do not rewrite old evidence or infer completion from prose alone.
+
+Out of scope:
+New workflow roles, dashboard redesign or broad prioritisation changes.
+
+Assumptions:
+Existing typed identities contain sufficient information to determine terminal satisfaction.
+
+Open questions:
+None.
+
+### R139 — Guarantee reliable post-reset managed-worker startup
+
+Status: DONE
+Priority: HIGH
+Effort: M
+Description:
+Source lineage:
+Follow-up to completed R125 using the failed R138 continuity run e61eab75-e065-429e-9f9d-99ddd75b60e5 as immutable production regression evidence.
+
+Problem statement:
+The execution supervisor correctly detected the R138 Codex usage limit, waited until the buffered reset time, and automatically spawned a fresh managed worker. The worker then crashed before substantive work because its call to the run-state updater used model-selection fields that the updater did not accept. Because the child had already bound ownership and the exception escaped the worker's managed failure boundary, later reconciliation reported generic WORKER_IDENTITY_UNVERIFIED instead of the actual startup-contract defect. The approved work therefore did not continue even though capacity had returned, and the operator-facing state obscured the actionable cause.
+
+Target user:
+The Product Director and operators relying on unattended governed Codex implementation to continue safely after usage or credit capacity refreshes.
+
+Core job-to-be-done:
+After executor capacity returns, start one source-compatible managed worker, carry it through preflight and fresh authority acquisition, and either continue the authorized work automatically or retain the exact privacy-safe actionable startup failure without misclassifying it as lost identity.
+
+Desired outcome:
+The existing wait-and-resume lifecycle becomes end-to-end reliable across reset, worker spawn, model preflight, controller claim, and substantive execution. Internal worker/controller interface drift is detected before or at launch, every pre-substantive exception is captured and typed, safe recoverable startup failures can continue exactly once after compatibility is restored, and genuine non-recoverable defects remain terminal and explicit rather than entering a blind loop.
+
+Success and acceptance evidence:
+- Define and enforce one versioned worker-to-continuity update contract for every field written during launch, model selection, preflight, heartbeat, waiting, failure, and terminal reconciliation.
+- A clean-process compatibility check exercises the real worker entrypoint against the real updater signature before a supervisor release or reload; mocks alone cannot satisfy this contract test.
+- The exact R138 regression fixture reaches the reported reset, claims one resumed attempt, spawns and binds one child, persists model-selection metadata through the supported contract, acquires fresh bounded implementation authority, and reaches the substantive-execution boundary without TypeError or duplicate work.
+- A top-level managed-worker failure boundary covers every step after child binding. Pre-substantive exceptions persist a bounded typed category, safe code, stage, attempt identity, source fingerprint, and actionable summary before exit, while excluding raw prompts, output, secrets, account identity, private paths, and lease material.
+- Reconciliation preserves a specific recorded startup failure and uses WORKER_IDENTITY_UNVERIFIED only when identity truly cannot be determined; it never overwrites stronger causal evidence with a generic diagnosis.
+- Supervisor and worker source/contract fingerprints are compared before launch and on reload. Drift or incompatibility fails closed without acquiring a substantive implementation claim or starting Codex.
+- Safe retry policy distinguishes transient infrastructure failure from deterministic source incompatibility. The same incompatible source cannot tight-loop; after a compatible source/reload is observed, one fresh bounded attempt may resume through the existing compare-and-swap path.
+- Queue, continuity-run, implementation-claim, requirement/task fingerprint, terminal-evidence, approval, mockup, repository, and one-active-run invariants remain authoritative across all startup and retry races.
+- Deterministic tests cover the exact unexpected-keyword regression, added/removed contract fields, stale supervisor source, worker crash before and after binding, heartbeat loss, process death, concurrent wakeups, compatible reload, bounded retry, terminal precedence, and no duplicate substantive execution.
+- One controlled end-to-end local validation demonstrates wait, availability refresh, automatic resume, real worker startup, fresh authority, harmless completion or governed approval stop, and one truthful terminal outcome without manufacturing account exhaustion.
+- Existing recovery/inspection surfaces show the specific safe startup cause and permitted next action without exposing sensitive runtime data.
+
+Constraints:
+- Extend the existing R119/R121/R125 CodexWorkRequest, ImplementationRun, managed worker, supervisor, controller lock, and exact-once recovery path; do not add a new queue, lease authority, or competing retry mechanism.
+- Preserve the failed R138 continuity run and its queue/history evidence unchanged as regression input; do not replay or rewrite it while the current R138 implementation is active.
+- Architect review is mandatory before task derivation because this changes controller, process-identity, retry, and terminal-classification boundaries.
+- Do not interrupt, mutate, or expand the currently claimed R138 implementation run.
+- Do not invoke the OpenAI Agents SDK/API, consume reset credits, auto-update Codex, edit private runtime JSON directly, weaken approvals, reuse expired leases, or retry unknown/substantive failures automatically.
+- Any host supervisor installation or reload remains a separate exact external action after internal implementation and validation.
+
+Out of scope:
+Automatic code repair, unlimited self-restart, resuming arbitrary desktop conversations, generic multi-host execution, provider fallback, reset-credit consumption, public deployment, broad recovery-UI redesign, and reopening completed R125 or the obsolete R138 attempt.
+
+Assumptions:
+The installed local supervisor and supported Codex App Server remain the intended first execution boundary. The existing compare-and-swap resume path is structurally reusable once the worker/update contract and failure boundary are corrected.
+
+Open questions:
+None blocking backlog capture. Task planning must select the smallest shared contract mechanism and controlled end-to-end fixture that prevent producer/consumer drift without duplicating the run schema.
+
+### R137 — Establish a canonical isolated QA evidence baseline
+
+Status: DONE
+Priority: MEDIUM
+Effort: L
+Description:
+Problem statement:
+Focused delivery tests can pass while the repository-wide suite retains unrelated failures and the PM evidence system reports configured QA evidence as unavailable. Test-state leakage and stale fixtures weaken confidence in broad quality claims.
+
+Target user:
+Product Directors, QA, release workflows and implementers relying on attributable regression evidence.
+
+Core job-to-be-done:
+Run a deterministic isolated quality baseline, distinguish new regressions from governed known failures, and publish one canonical QA record consumed consistently across workflow surfaces.
+
+Desired outcome:
+Repository-wide quality evidence is repeatable, attributable and available; known limitations are explicit rather than silently normalized.
+
+Success and acceptance evidence:
+- Isolate project registry, runtime state, environment and fixtures so suite order cannot contaminate outcomes.
+- Correct or explicitly retire stale hosted-learning and hierarchy expectations and require valid governed requirement and task identities in implementation fixtures.
+- Achieve a green broad deterministic baseline or maintain a controller-owned quarantine ledger with failure identity, owner, reason, evidence, expiry and removal condition.
+- Produce structured privacy-safe QA evidence consumed by PM, Quality, Delivery and release decisions.
+- Distinguish attributable new regression, unrelated known failure, unavailable evidence and blocked environment.
+- Add bounded suite timeouts and deadlock diagnostics without masking real failures.
+- Verify repeated clean runs, shuffled order, isolated subprocess execution and quarantine expiry behavior.
+
+Constraints:
+Do not mark failing checks as passing, weaken assertions, hide failures in summaries or rewrite historical evidence. Preserve project and privacy boundaries.
+
+Out of scope:
+Fixing unrelated product behavior without its own requirement or replacing targeted verification with only one monolithic suite.
+
+Assumptions:
+Current failures can be classified and isolated without changing accepted product behavior silently.
+
+Open questions:
+None; unresolved behavior differences must be surfaced for Product Director decision.
+
+### R131 — Create a governed self-improvement laboratory
+
+Status: DONE
+Priority: HIGH
+Effort: XL
+UI Runtime: web_app
+Description:
+Problem statement:
+The OS learning loop can observe, diagnose and compare selected optimisations, but preparing candidates and gathering comparable evidence remains manual. This limits the rate at which successful and failed learnings compound.
+
+Target user:
+The Product Director and maintainers improving prompts, context, routing and deterministic workflow behavior without allowing uncontrolled self-modification.
+
+Core job-to-be-done:
+Turn validated system-learning hypotheses into isolated, reproducible candidate experiments; evaluate them against identical evidence; retain conclusions; and present successful candidates for exact governed promotion.
+
+Desired outcome:
+AI Builder OS continuously prepares evidence-backed improvements while production code, prompts, policies, models and permissions change only through normal approval and implementation boundaries.
+
+Success and acceptance evidence:
+- Convert an approved typed diagnosis into a sealed experiment specification covering baseline, candidate, fixtures, change surface, expected effect, falsification, sample size and hard quality/safety guardrails.
+- Materialise prompt, context-policy, routing-policy, retry-threshold, deterministic-step and local-model configuration candidates only inside isolated configuration sandboxes. Initial eligibility is configuration-only: deterministic-step candidates select existing allowlisted steps; arbitrary executable code patches are excluded.
+- Replay privacy-safe representative fixtures against identical compatible inputs and collect quality, safety, latency, retries, context, executor usage, rework and available cost evidence. Report unavailable measurements and causal limits explicitly.
+- Automatically reject or quarantine candidates that breach hard guardrails, exceed scope, cannot reproduce, or lack sufficient comparable evidence. Preserve R137 known failures and expiry; no candidate may mask failures or relax assertions.
+- Retain accepted, rejected and inconclusive experiments with causal limits and supersession lineage so failed ideas are not rediscovered.
+- Submit a successful candidate as an exact PM proposal with its configuration difference, evidence and rollback boundary; never merge, deploy or promote it automatically in the initial release.
+- Support bounded canary monitoring after separately approved adoption and recommend rollback when compatible post-change evidence regresses. An unapproved or unavailable canary remains explicitly inactive.
+- Keep the OS Learning Agent read-only; deterministic laboratory orchestration may prepare evidence but cannot approve its own hypothesis or candidate.
+- Provide an operator experiment surface in the existing deployment web application covering lineage, differences, evidence, guardrails, decision and monitoring without exposing secrets or hidden reasoning.
+- Begin delivery with architecture review and rendered desktop/mobile mockups covering experiment list, specification, comparison, rejection/inconclusive, promotion review and monitoring states, plus a functionality-preservation map. Obtain explicit Product Director approval of rendered mockups before application-surface implementation.
+
+Constraints:
+Extend R107-R116 and reuse R128-R130 identities and R137 QA authority. Preserve normal Architect, Engineer, QA, Product Director and external-action authority. Sandboxes must bind immutable source/configuration and fixture identities, enforce allowlisted changes and bounded execution, isolate project/private runtime state and deny production writes. No production self-writing, silent prompt mutation, model permission expansion, paid API campaign, model download or deployment without separate approval. Preserve the legacy Streamlit dashboard and existing web-console behavior.
+
+Out of scope:
+Unsupervised recursive self-improvement, autonomous production promotion, executable code-patch candidates, self-modifying safety policies, or using private production data as an ungoverned training corpus.
+
+Assumptions:
+R128-R130 provide stable context, capability and execution identities needed for comparable experiments. Configuration-only candidate classes can first be validated with deterministic privacy-safe fixtures; unavailable live measurements are not proof of benefit.
+
+Open questions:
+None blocking activation. Architecture must validate sandbox enforcement before implementation; infeasible isolation or a required scope change returns for Product Director decision.
+
+### R140 — Reconcile legacy task documents without crossing task boundaries
+
+Status: DONE
+Priority: HIGH
+Effort: M
+Description:
+Problem statement:
+Supervisor terminal reconciliation fails on ParentMate's completed legacy tasks. The task parser can consume later task headings while searching for metadata, producing misleading task identity and validation errors.
+
+Target user:
+The Product Director operating the multi-project execution supervisor.
+
+Core job-to-be-done:
+Poll and reconcile registered projects reliably while preserving historical tasks and rejecting malformed actionable work.
+
+Desired outcome:
+Legacy completed task metadata is represented honestly; no parser crosses a task boundary or silently drops records, and unrelated projects continue reconciliation.
+
+Success and acceptance evidence:
+- Parse every task within its own heading-delimited block. Missing or malformed metadata cannot consume subsequent tasks, change identity or silently omit a task.
+- Completed legacy tasks with absent Type or requirement linkage remain inspectable with explicit missing/legacy metadata; preserve original files, statuses, IDs, body and evidence. Never invent requirement links or make historical work executable.
+- Actionable tasks remain subject to explicit valid type, status and requirement validation. Invalid or ambiguous active work fails closed with project/task-specific diagnostics; no automatic migration or execution.
+- ParentMate's actual historical document is a read-only regression: all task numbers and boundaries are retained; completed R136/R139 and other project history remain unchanged.
+- Supervisor reconciliation isolates malformed project state and reports attributable project/task diagnostics without suppressing other projects or retrying substantive work blindly.
+- Add meaningful regressions for mixed legacy/modern tasks, missing type/linkage, malformed active tasks, adjacent headings, duplicate identities and unchanged document bytes. Verify registered-project task parsing and isolated supervisor cycles.
+- Validate worker/source contract and focused parser/reconciliation/supervisor tests; report known unrelated suite failures honestly. Prepare exact current-source reload verification separately, and verify two live supervisor cycles only after its separate approval.
+
+Constraints:
+Use existing deterministic controller authority and project registry. Preserve append-only history, task completion evidence, execution claims, approval gates and private data. No direct runtime editing or bypassing typed validation. This is an internal compatibility repair with no user-facing information architecture change, so no new rendered mockup is required.
+
+Out of scope:
+Rewriting completed tasks, assigning inferred task types or requirement links as canonical truth, reopening completed requirements, new scheduling features, automatic R8 deployment replay, model/API changes and unrelated backlog work.
+
+Assumptions:
+Legacy metadata may be unknown; completed status alone never authorizes execution.
+
+Open questions:
+None blocking; architecture review will choose the minimal safe representation of missing historical metadata before implementation.
+
+---
+
+## Backlog (Not yet prioritised)
+
+### R132 — Govern compute, allowance and cost per successful outcome
+
+Status: BACKLOG
+Priority: HIGH
+Effort: L
+UI Runtime: streamlit
+Description:
+Problem statement:
+The OS records portions of usage, availability and efficiency, but it cannot yet plan or govern compute at project and initiative level. Choosing the nominally cheapest call can increase total cost through latency, retries, escalation and rework, while scarce Codex allowance may be consumed by low-value work.
+
+Target user:
+Product Directors and operators allocating local compute, Codex allowance and optional paid execution across product work.
+
+Core job-to-be-done:
+Set explicit execution budgets, forecast feasible delivery, reserve scarce capability for valuable work and evaluate economics using successful quality-controlled outcomes.
+
+Desired outcome:
+Work runs now, locally, after reset, in a batch window or at a higher tier for a transparent reason, with budgets constraining execution without silently weakening quality.
+
+Success and acceptance evidence:
+- Define project, initiative, requirement, role and task-type budgets for Codex allowance, hosted calls where explicitly enabled, local compute time, elapsed time, retries and escalation.
+- Forecast expected executor mix, duration, uncertainty and budget exposure before an initiative or requirement begins using compatible historical evidence.
+- Reserve scarce Codex capacity for high-value or high-risk nodes and schedule deferrable local or batch work without misrepresenting waiting as failure.
+- Compare cost per successful quality-controlled outcome, including correction, escalation and attributable rework, rather than individual call price alone.
+- Detect when earlier escalation is economically preferable to repeated cheap failures.
+- Enforce soft alerts, hard ceilings and explicit Product Director override; budget exhaustion cannot silently relax quality, safety or approval gates.
+- Keep unavailable token, pricing, energy or provider data explicit and version pricing evidence over time.
+- Provide portfolio and project views of budget, forecast, actual use, variance, savings confidence and outcome quality.
+- Validate scheduling, resets, concurrent demand, missing prices, forecast error, override, hard-stop and quality-protection behavior.
+
+Constraints:
+Do not purchase credits, consume reset credits, invoke API mode or change subscriptions automatically. Preserve R118-R125 waiting and recovery semantics. Local compute and energy claims require attributable measurement.
+
+Out of scope:
+Financial accounting, cloud procurement, autonomous budget increases, or optimizing solely for minimum cost.
+
+Assumptions:
+R129-R131 provide executor capability, graph and experiment evidence needed for increasingly accurate forecasts.
+
+Open questions:
+None blocking backlog capture; budget defaults and hard-limit policy require Product Director approval when activated.
+
+### R133 — Orchestrate outcome-driven initiatives across requirements
+
+Status: BACKLOG
+Priority: HIGH
+Effort: XL
+UI Runtime: streamlit
+Description:
+Problem statement:
+AI Builder OS governs individual requirements well, but the Product Director must repeatedly select, approve and advance closely related work without one durable contract for the larger outcome.
+
+Target user:
+Product Directors directing multi-requirement product investments.
+
+Core job-to-be-done:
+Approve a bounded initiative once, understand its roadmap and decision policy, and allow the OS to sequence governed requirements toward the intended outcome while pausing for genuine product or risk decisions.
+
+Desired outcome:
+The OS operates at initiative level without erasing requirement, task, approval or implementation lineage and without turning broad intent into unrestricted autonomy.
+
+Success and acceptance evidence:
+- Define initiative outcome, target user, baseline, measures, constraints, exclusions, budget, risk policy, decision gates, dependencies, review window and stop conditions.
+- Generate a reviewable milestone and requirement roadmap with uncertainty, dependencies, effort and expected evidence.
+- Require exact Product Director approval of the initiative contract and initial roadmap; material scope or policy changes require revised approval.
+- Progress authorized requirement planning, implementation and internal verification without repeated generic proceed prompts where no new judgment is required.
+- Pause for rendered mockup approval, consequential scope changes, contradictory evidence, budget/risk breach, external action and unresolved product judgment.
+- Re-plan transparently after failure, learning or dependency change while preserving superseded plans and causal lineage.
+- Report initiative progress in terms of achieved outcome evidence, not completed task count alone.
+- Prevent duplicate requirements, hidden scope expansion and concurrent mutations that violate project rules.
+
+Constraints:
+Preserve exact requirement approval, mockup, implementation-claim and external-action boundaries. Initiative approval cannot authorize unknown future public, destructive, secret-sensitive or API-billed actions.
+
+Out of scope:
+Unbounded autonomous product strategy, automatic portfolio funding or bypassing Product Director judgment.
+
+Assumptions:
+The existing controller can extend its lineage model above requirements without making initiative runtime state canonical over product files.
+
+Open questions:
+None blocking backlog capture; activation requires architecture and experience-design review.
+
+### R134 — Close the continuous product-outcome intelligence loop
+
+Status: BACKLOG
+Priority: HIGH
+Effort: XL
+UI Runtime: streamlit
+Description:
+Problem statement:
+The OS can deliver and review requirements, but customer feedback, analytics and experiment evidence are not configured. Completion, deployment and test success therefore cannot demonstrate that product outcomes improved.
+
+Target user:
+Product Directors deciding whether to continue, revise, roll back, experiment or stop investment after release.
+
+Core job-to-be-done:
+Define expected outcomes before delivery, ingest privacy-bounded post-release evidence, attribute changes cautiously and route the resulting product decision through the governed PM lifecycle.
+
+Desired outcome:
+AI Builder OS operates a complete discover-decide-design-build-release-measure-learn-adapt loop and never confuses delivery output with user value.
+
+Success and acceptance evidence:
+- Attach measurable product and business outcomes, baseline, target, confidence, evidence sources, measurement window and decision policy to initiatives and requirements.
+- Add privacy-bounded adapters for configured analytics, customer feedback, support, usability, experiment and operational evidence; unavailable sources remain explicit.
+- Link observations to releases and requirements with provenance, temporal bounds and attribution confidence rather than claiming unsupported causality.
+- Establish pre-release baselines and post-release observation windows with stale, contradictory and insufficient-evidence states.
+- Build outcome-review packets supporting continue, iterate, experiment, roll back, revise future work or stop proposals.
+- Preserve lineage from evidence and review decision to any follow-up requirement and reject duplicate open follow-up work.
+- Provide an Outcomes workspace with expected versus observed signals, confidence, missing evidence and upcoming decisions.
+- Store references and privacy-safe summaries rather than unnecessary raw customer data.
+- Test missing, delayed, conflicting, duplicated, biased and privacy-restricted evidence as well as source failure and retention boundaries.
+
+Constraints:
+Extend R96-R102 rather than creating a second PM outcome system. Consequential product decisions require Product Director approval. Source-specific credentials and raw private data remain outside canonical product files.
+
+Out of scope:
+A general analytics warehouse, automated causal claims, autonomous investment allocation or unconfigured connector assumptions.
+
+Assumptions:
+Useful adapters can be introduced incrementally as real first-party sources become available.
+
+Open questions:
+None blocking backlog capture; each adapter requires a separately defined ownership and privacy boundary.
+
+### R135 — Orchestrate strategy and dependencies across the product portfolio
+
+Status: BACKLOG
+Priority: MEDIUM
+Effort: XL
+UI Runtime: streamlit
+Description:
+Problem statement:
+Projects are governed largely in isolation, making organisation-level goals, duplicated capabilities, cross-project dependencies, coordinated releases, risk and investment trade-offs difficult to see and manage.
+
+Target user:
+Product Directors responsible for a portfolio of products and shared capabilities.
+
+Core job-to-be-done:
+Connect projects and initiatives to strategic outcomes, understand dependencies and constrained capacity, and make reviewable portfolio prioritisation decisions without collapsing project authority boundaries.
+
+Desired outcome:
+The OS can recommend and coordinate portfolio direction while each project retains its own canonical truth, privacy boundary, approval lineage and delivery lifecycle.
+
+Success and acceptance evidence:
+- Define organisation goals, strategic themes, portfolio outcomes and explicit project or initiative contribution hypotheses.
+- Model cross-project dependencies, shared capabilities, owners, version compatibility, release ordering and blocking risk.
+- Surface duplicated feature investments, conflicting architecture decisions and reusable validated capabilities with evidence and confidence.
+- Compare expected outcome value, urgency, uncertainty, dependency risk, effort, compute budget and delivery confidence across initiatives.
+- Produce portfolio prioritisation and coordinated-release proposals for Product Director approval; do not mutate projects from an unapproved recommendation.
+- Preserve project-specific privacy and reveal only permitted bounded summaries across boundaries.
+- Show roadmap, dependency graph, capacity, confidence, risk and outcome status across the portfolio.
+- Handle moved repositories, retired requirements, paused initiatives and partial project availability without inventing state.
+
+Constraints:
+Project canonical files remain authoritative. Portfolio state cannot bypass project approvals or copy private project content into public repositories.
+
+Out of scope:
+Team performance scoring, automatic staffing, financial accounting or autonomous portfolio investment.
+
+Assumptions:
+Initiative and outcome contracts from R133-R134 provide meaningful portfolio units.
+
+Open questions:
+None blocking backlog capture; activation must define the first portfolio boundary and permitted cross-project summaries.
 
 ---
 

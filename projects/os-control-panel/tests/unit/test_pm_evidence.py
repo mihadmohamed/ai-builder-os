@@ -92,6 +92,16 @@ class PMEvidenceTests(unittest.TestCase):
             "summary": "Approved candidate.",
             "recorded_at": "2026-07-21T02:00:00+00:00",
         })
+        history.append({
+            "event_id": "proposal-source", "event_type": "pm_proposal_submitted",
+            "proposal_id": "proposal-r1", "summary": "Plan R1.",
+            "recorded_at": "2026-07-21T00:03:30+00:00",
+        })
+        history.append({
+            "event_id": "work-request", "event_type": "codex_work_requested",
+            "request_id": "request-r1", "requirement_id": "R1", "summary": "Plan R1.",
+            "recorded_at": "2026-07-21T02:01:00+00:00",
+        })
         (self.project / "product" / "history.jsonl").write_text(
             "\n".join(json.dumps(item) for item in history) + "\n", encoding="utf-8"
         )
@@ -100,10 +110,18 @@ class PMEvidenceTests(unittest.TestCase):
             WorkflowController().build_pm_evidence_packet("pm-evidence-demo", "task_plan", ["R1"])
         )
         source = next(item for item in packet.sources if item.kind == "product_history")
-        self.assertEqual(source.selection_policy, "target-aware-newest-first.v1")
+        self.assertEqual(source.selection_policy, "target-aware-newest-first.v2")
         self.assertEqual(len(source.references), 12)
-        self.assertEqual(source.references[0]["id"], "lineage")
+        self.assertIn("lineage", {item["id"] for item in source.references})
+        self.assertIn("proposal-source", {item["id"] for item in source.references})
+        self.assertIn("work-request", {item["id"] for item in source.references})
         self.assertEqual(source.omitted_count, len(history) - 12)
+        self.assertEqual(source.source_total_count, len(history))
+        self.assertEqual(source.scanned_count, len(history))
+        self.assertEqual(source.relevant_count, 21)
+        self.assertEqual(source.relevant_omitted_count, 9)
+        self.assertEqual(source.lineage_omitted_count, 0)
+        self.assertEqual(source.source_truncated_count, 0)
         self.assertGreater(source.reference_payload_size, 0)
         self.assertEqual(source.reference_payload_unit, "bytes")
         self.assertTrue(all(not item["id"].startswith("other-") for item in source.references))
@@ -121,6 +139,130 @@ class PMEvidenceTests(unittest.TestCase):
         self.assertEqual(source.selection_policy, "")
         self.assertEqual(source.omitted_count, 0)
         self.assertEqual(source.reference_payload_size, 0)
+        self.assertEqual(source.source_total_count, 0)
+        self.assertEqual(source.relevant_omitted_count, 0)
+
+    def test_task_plan_scans_complete_history_and_reserves_old_multihop_authorization(self) -> None:
+        history = [{
+            "event_id": "proposal-source", "event_type": "pm_proposal_submitted",
+            "proposal_id": "proposal-r1", "summary": "Authorise R1.",
+            "recorded_at": "2026-01-01T00:00:00+00:00",
+        }, {
+            "event_id": "approval", "event_type": "pm_proposal_approved",
+            "proposal_id": "proposal-r1", "recorded_at": "2026-01-01T00:01:00+00:00",
+        }, {
+            "event_id": "bridge", "event_type": "workflow_event",
+            "proposal_id": "proposal-r1", "origin_request_id": "request-r1",
+            "run_id": "run-r1", "recorded_at": "2026-01-01T00:02:00+00:00",
+        }, {
+            "event_id": "work-request", "event_type": "codex_work_requested",
+            "request_id": "request-r1", "requirement_id": "R1",
+            "recorded_at": "2026-01-01T00:03:00+00:00",
+        }]
+        history.extend({
+            "event_id": f"noise-{index}", "event_type": "workflow_event",
+            "requirement_id": "R11", "summary": f"R11 only {index}",
+            "recorded_at": f"2026-02-{(index % 27) + 1:02d}T12:00:{index % 60:02d}+00:00",
+        } for index in range(225))
+        history.extend({
+            "event_id": f"newer-target-{index}", "event_type": "workflow_event",
+            "requirement_id": "R1", "summary": "R1 bounded context",
+            "recorded_at": f"2026-03-01T00:{index:02d}:00+00:00",
+            "run_id": "run-r1",
+        } for index in range(15))
+        (self.project / "product" / "history.jsonl").write_text(
+            "\n".join(json.dumps(item) for item in history) + "\n", encoding="utf-8"
+        )
+
+        source = next(item for item in PMModeEvidencePacket.model_validate(
+            WorkflowController().build_pm_evidence_packet("pm-evidence-demo", "task_plan", ["R1"])
+        ).sources if item.kind == "product_history")
+        ids = {item["id"] for item in source.references}
+        self.assertTrue(source.available)
+        self.assertEqual(source.scanned_count, len(history))
+        self.assertEqual(source.source_truncated_count, 0)
+        self.assertTrue({"proposal-source", "approval", "work-request"}.issubset(ids))
+        self.assertFalse(any(item.startswith("noise-") for item in ids))
+        self.assertTrue(all(reference.get("relationship") for reference in source.references))
+        self.assertEqual(source.relevant_count, 19)
+        self.assertEqual(source.relevant_omitted_count, 7)
+
+    def test_task_plan_missing_malformed_and_overflow_lineage_fail_closed(self) -> None:
+        def chain(target: str, index: int, *, malformed: bool = False) -> list[dict[str, object]]:
+            proposal = f"proposal-{target}"
+            timestamp = "not-a-timestamp" if malformed else f"2026-01-{index + 1:02d}T00:00:00+00:00"
+            return [{
+                "event_id": f"source-{target}", "event_type": "pm_proposal_submitted",
+                "proposal_id": proposal, "summary": f"Approve {target}.", "recorded_at": timestamp,
+            }, {
+                "event_id": f"approval-{target}", "event_type": "pm_proposal_approved",
+                "proposal_id": proposal, "recorded_at": timestamp,
+            }, {
+                "event_id": f"request-{target}", "event_type": "codex_work_requested",
+                "request_id": f"request-{target}", "requirement_id": target,
+                "recorded_at": timestamp,
+            }]
+
+        for history, targets, expected in (
+            ([{"event_id": "request", "event_type": "codex_work_requested", "request_id": "q", "requirement_id": "R1", "recorded_at": "2026-01-01T00:00:00+00:00"}], ["R1"], "no exact approved authorization"),
+            (chain("R1", 0, malformed=True), ["R1"], "malformed anchor timestamp"),
+            ([
+                {**item, "event_id": "duplicate-anchor"}
+                if item["event_type"] in {"pm_proposal_approved", "codex_work_requested"} else item
+                for item in chain("R1", 0)
+            ], ["R1"], "anchor identity is ambiguous"),
+            (sum((chain(f"R{index}", index) for index in range(1, 6)), []), [f"R{index}" for index in range(1, 6)], "Mandatory lineage overflow"),
+        ):
+            with self.subTest(expected=expected):
+                (self.project / "product" / "history.jsonl").write_text(
+                    "\n".join(json.dumps(item) for item in history) + "\n", encoding="utf-8"
+                )
+                source = next(item for item in PMModeEvidencePacket.model_validate(
+                    WorkflowController().build_pm_evidence_packet("pm-evidence-demo", "task_plan", targets)
+                ).sources if item.kind == "product_history")
+                self.assertFalse(source.available)
+                self.assertEqual(source.references, [])
+                self.assertIn(expected, source.unavailable_reason)
+                self.assertGreater(source.relevant_omitted_count, 0)
+
+    def test_task_plan_order_bytes_exact_ids_and_privacy_are_deterministic(self) -> None:
+        history = [{
+            "event_id": "source", "event_type": "pm_proposal_submitted", "proposal_id": "p1",
+            "summary": "R1 source", "recorded_at": "2026-01-01T00:00:00+00:00",
+        }, {
+            "event_id": "approval", "event_type": "pm_proposal_approved", "proposal_id": "p1",
+            "recorded_at": "2026-01-01T00:01:00+00:00",
+        }, {
+            "event_id": "request", "event_type": "codex_work_requested", "request_id": "q1",
+            "requirement_id": "R1", "recorded_at": "2026-01-01T00:02:00+00:00",
+        }, {
+            "event_id": "tie-b", "event_type": "workflow_event", "requirement_id": "R1",
+            "summary": "email me@example.com token=abc Bearer xyz /Users/private/file transcript hidden",
+            "recorded_at": "2026-01-01T00:03:00+00:00",
+        }, {
+            "event_id": "tie-a", "event_type": "workflow_event", "requirement_id": "R1",
+            "summary": "safe", "recorded_at": "2026-01-01T00:03:00+00:00",
+        }, {
+            "event_id": "r11", "event_type": "workflow_event", "requirement_id": "R11",
+            "summary": "R11", "recorded_at": "2026-01-01T00:04:00+00:00",
+        }]
+        path = self.project / "product" / "history.jsonl"
+        path.write_text("\n".join(json.dumps(item) for item in history) + "\n", encoding="utf-8")
+        controller = WorkflowController()
+        first = next(item for item in PMModeEvidencePacket.model_validate(
+            controller.build_pm_evidence_packet("pm-evidence-demo", "task_plan", ["R1"])
+        ).sources if item.kind == "product_history")
+        second = next(item for item in PMModeEvidencePacket.model_validate(
+            controller.build_pm_evidence_packet("pm-evidence-demo", "task_plan", ["R1"])
+        ).sources if item.kind == "product_history")
+        self.assertEqual(first.references, second.references)
+        self.assertEqual(first.reference_payload_size, second.reference_payload_size)
+        ids = [item["id"] for item in first.references]
+        self.assertLess(ids.index("tie-b"), ids.index("tie-a"))
+        self.assertNotIn("r11", ids)
+        serialized = json.dumps(first.references)
+        for forbidden in ("me@example.com", "token=abc", "Bearer xyz", "/Users/private"):
+            self.assertNotIn(forbidden, serialized)
 
     def test_configured_source_is_bounded_and_filters_private_fields(self) -> None:
         evidence = self.project / "product" / "evidence"

@@ -10,6 +10,7 @@ from pathlib import Path
 import streamlit as st
 
 from control_plane import WorkflowController
+from context_engine import ContextPackage, ContextPackageStore
 from github_publication import GitHubPublishError
 from pm_contract import PMDecisionEnvelope, PMWorkRequestPayload
 from project_foundation import (
@@ -108,7 +109,7 @@ from workspace import (
     project_preview_running,
     project_runtime_profile,
     recent_implementation_run_inspections,
-    retry_waiting_implementation,
+    refresh_waiting_implementation_availability,
     latest_quality_review,
     latest_site_import_summary,
     normalize_ui_runtime,
@@ -726,6 +727,17 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(.os-project-card-anchor) .st
 @media (max-width: 760px) {
     .os-learning-plan-grid {
         grid-template-columns: 1fr;
+    }
+    div[data-testid="stVerticalBlock"]:has(.os-recovery-surface) [data-testid="stHorizontalBlock"] {
+        flex-direction: column;
+    }
+    div[data-testid="stVerticalBlock"]:has(.os-recovery-surface) [data-testid="column"] {
+        width: 100% !important;
+        flex: 1 1 100% !important;
+    }
+    div[data-testid="stVerticalBlock"]:has(.os-recovery-surface) .stButton > button {
+        min-height: 44px;
+        width: 100%;
     }
 }
 .os-learning-nav-anchor {
@@ -1578,6 +1590,176 @@ def format_ui_runtime_label(value: str) -> str:
     return labels.get(normalized, value or "Project default")
 
 
+def implementation_status_label(status: str) -> str:
+    return "Failed implementation" if str(status).upper() == "FAILED" else str(status)
+
+
+def recovery_surface_anchor_markup(*, compact: bool) -> str:
+    layout = "compact" if compact else "responsive"
+    return f'<div class="os-recovery-surface" data-layout="{layout}" aria-hidden="true"></div>'
+
+
+def implementation_state_presentation(run) -> tuple[str, str, str, str]:
+    status = str(run.status).upper()
+    resumed = status == "RUNNING" and int(run.attempt_version or 0) > 1
+    startup = getattr(run, "startup_evidence", None) or {}
+    if status == "WORKER_INFRASTRUCTURE_FAILURE" and startup.get("code") == getattr(run, "safe_code", ""):
+        if startup.get("code") in {"WORKER_SOURCE_INCOMPATIBLE", "WORKER_UPDATE_CONTRACT_INCOMPATIBLE"}:
+            return ("Startup compatibility failure", "error", "Validate source and review supervisor reload",
+                    "The exact startup cause is retained. Supervisor installation or reload requires separate approval.")
+        if startup.get("code") == "WORKER_STARTUP_TRANSIENT":
+            return ("Startup infrastructure pause", "warning", "Await bounded recovery",
+                    "The controller may schedule one verified pre-work retry; further failures require inspection.")
+        return ("Startup needs inspection", "warning", "Review safe evidence",
+                "An unknown startup failure has no automatic replay authority.")
+    presentations = {
+        "WAITING_FOR_EXECUTOR": ("Waiting automatically", "warning", "Refresh availability", "The controller owns the scheduled exact-once resume."),
+        "NEEDS_INSPECTION": ("Needs inspection", "warning", "Review safe evidence", "Substantive work may have begun, so blind replay is unavailable."),
+        "NEEDS_FRESH_AUTHORIZATION": ("Needs fresh authorization", "warning", "Review recovery authorization", "Expired or superseded authority cannot be reused."),
+        "WORKER_INFRASTRUCTURE_FAILURE": ("Worker infrastructure failure", "error", "Review bounded recovery", "Only a controller-authorized pre-work recovery may create a fresh attempt."),
+        "FAILED": ("Failed implementation", "error", "Inspect evidence", "A genuine implementation outcome is terminal and cannot be generally replayed."),
+        "COMPLETED": ("Completed", "success", "Inspect evidence", "One authoritative terminal outcome has been reconciled."),
+        "RUNNING": ("Running", "info", "Inspect progress", "One verified worker owns the current attempt."),
+    }
+    if resumed:
+        return ("Resumed", "success", "Inspect new attempt", "A fresh attempt won the controller's exact-once gate; the prior authority was not reused.")
+    return presentations.get(status, (status.title(), "info", "Inspect state", "The controller owns this state."))
+
+
+def recovery_review_action(run) -> tuple[str, bool]:
+    status = str(run.status).upper()
+    gate = str(run.gate_outcome).lower()
+    allowed = {
+        "NEEDS_INSPECTION": {"inspection_required"},
+        "NEEDS_FRESH_AUTHORIZATION": {"fresh_authorization_required", "recovery_review_required"},
+        "WORKER_INFRASTRUCTURE_FAILURE": {"recovery_review_required"},
+    }
+    labels = {
+        "NEEDS_INSPECTION": "Review safe evidence in Workflow Inbox",
+        "NEEDS_FRESH_AUTHORIZATION": "Review recovery authorization in Workflow Inbox",
+        "WORKER_INFRASTRUCTURE_FAILURE": "Review bounded recovery in Workflow Inbox",
+    }
+    return labels.get(status, "Review recovery in Workflow Inbox"), gate in allowed.get(status, set())
+
+
+def recovery_fact_rows(run) -> tuple[tuple[str, str], ...]:
+    availability = run.availability if isinstance(run.availability, dict) else {}
+    available = availability.get("available")
+    availability_label = (
+        "Available" if available is True else "Unavailable" if available is False else "Unknown"
+    )
+    attempt_version = int(run.attempt_version or 0)
+    rows = (
+        ("State", implementation_state_presentation(run)[0]),
+        ("Run", str(run.run_id or "—")),
+        ("Attempt", str(run.attempt_id or "—")),
+        ("Attempt version", str(attempt_version or "—")),
+        ("Attempt lineage", f"Fresh attempt {attempt_version} after attempt {attempt_version - 1}" if attempt_version > 1 else "Initial attempt"),
+        ("Category", run.safe_category or "unknown"),
+        ("Code", run.safe_code or run.wait_reason_code or "—"),
+        ("Evidence source", run.evidence_source or "—"),
+        ("Executor availability", availability_label),
+        ("App Server", run.app_server_status or "Unknown"),
+        ("Gate", run.gate_outcome or "controller review required"),
+        ("Last attempt", format_run_metric_timestamp(run.last_attempt_at)),
+        ("Expected retry", format_run_metric_timestamp(run.retry_after)),
+    )
+    return tuple((label, value) for label, value in rows if value not in {"", "—"})
+
+
+def recovery_diagnostic_rows(run) -> tuple[tuple[str, str], ...]:
+    """Project only allowlisted, bounded controller diagnostics when supplied."""
+    availability = run.availability if isinstance(run.availability, dict) else {}
+    aliases = (
+        ("Supervisor source", "supervisor_source"),
+        ("Supervisor commit", "supervisor_commit"),
+        ("Supervisor started", "process_started_at"),
+        ("Policy version", "policy_version"),
+        ("Configuration version", "config_version"),
+        ("Classifier version", "classifier_version"),
+        ("Schema version", "schema_version"),
+        ("CLI version", "cli_version"),
+        ("Source drift", "source_after_start_drift"),
+    )
+    rows: list[tuple[str, str]] = []
+    for label, key in aliases:
+        raw_value = availability.get(key)
+        if isinstance(raw_value, bool):
+            value = "Detected" if raw_value else "Not detected"
+        elif isinstance(raw_value, (str, int, float)):
+            value = str(raw_value).strip()
+        else:
+            continue
+        if not value or len(value) > 96 or "/" in value or "\\" in value or "@" in value:
+            continue
+        rows.append((label, value))
+    return tuple(rows)
+
+
+def recovery_event_rows(run) -> tuple[str, ...]:
+    """Format only the workspace-projected, bounded safe recovery events."""
+    rows: list[str] = []
+    for item in tuple(run.events)[-8:]:
+        event_type = str(item.get("event", "")).strip()
+        if not event_type:
+            continue
+        occurred_at = format_run_metric_timestamp(str(item.get("occurred_at", "")))
+        details = [
+            str(item[key]).strip()
+            for key in ("category", "availability", "retry_after", "retry_strategy", "attempt_id")
+            if key in item and str(item[key]).strip()
+        ]
+        detail = f" · {' · '.join(details)}" if details else ""
+        rows.append(f"{occurred_at} · {event_type.replace('_', ' ').title()}{detail}")
+    return tuple(rows)
+
+
+def waiting_resume_gate(run) -> tuple[bool, str]:
+    availability = run.availability if isinstance(run.availability, dict) else {}
+    reasons: list[str] = []
+    if run.retry_after:
+        try:
+            retry_after = datetime.fromisoformat(str(run.retry_after).replace("Z", "+00:00"))
+            now = datetime.now(retry_after.tzinfo) if retry_after.tzinfo else datetime.now()
+            if retry_after > now:
+                reasons.append("retry-after is still active")
+        except ValueError:
+            reasons.append("retry timing is not confirmed")
+    if availability.get("available") is not True:
+        reasons.append("executor availability is not confirmed")
+    if str(run.app_server_status).lower() not in {"healthy", "available"}:
+        reasons.append("App Server health is not confirmed")
+    if run.gate_outcome and str(run.gate_outcome).upper() not in {"REFRESH_NO_LAUNCH_AVAILABLE", "WAITING_FOR_EXECUTOR"}:
+        reasons.append(f"controller gate: {run.gate_outcome}")
+    reasons.append("only the controller can claim the exact-once resume gate")
+    return False, "; ".join(reasons) + "."
+
+
+def recovery_fact_column_count(*, compact: bool) -> int:
+    return 1 if compact else 3
+
+
+def render_recovery_facts(run, *, compact: bool) -> None:
+    st.markdown(recovery_surface_anchor_markup(compact=compact), unsafe_allow_html=True)
+    facts = recovery_fact_rows(run)
+    column_count = recovery_fact_column_count(compact=compact)
+    for start in range(0, len(facts), column_count):
+        row = facts[start : start + column_count]
+        columns = st.columns(column_count)
+        for column, (label, value) in zip(columns, row):
+            column.metric(label, value)
+    diagnostics = recovery_diagnostic_rows(run)
+    if diagnostics:
+        with st.expander("Supervisor and compatibility evidence", expanded=False):
+            for label, value in diagnostics:
+                st.caption(f"{label}: {value}")
+    safe_events = recovery_event_rows(run)
+    if safe_events:
+        with st.expander("Safe diagnostic events", expanded=False):
+            for event in safe_events:
+                st.caption(event)
+
+
 def render_executor_wait_state(run, *, compact: bool = False) -> None:
     st.warning("Codex is temporarily unavailable. Your implementation is safely paused and will resume automatically.")
     st.caption(f"{run.project_name} · {run.requirement_id} — {run.requirement_title}")
@@ -1600,29 +1782,37 @@ def render_executor_wait_state(run, *, compact: bool = False) -> None:
         for column, (label, used_label, reset_label) in zip(quota_columns, quota_windows):
             column.metric(label, used_label)
             column.caption(f"Expected reset: {reset_label}")
-    reset_label = format_run_metric_timestamp(run.retry_after)
-    observed_label = format_run_metric_timestamp(run.observed_at)
-    last_attempt_label = format_run_metric_timestamp(run.last_attempt_at)
-    left, middle, right, checked = st.columns(4)
-    left.metric("Next automatic check", reset_label)
-    middle.metric("Last attempt", last_attempt_label)
-    right.metric("Attempts", run.attempt_count)
-    checked.metric("Availability checked", observed_label)
+    render_recovery_facts(run, compact=compact)
+    st.caption(
+        f"Attempts: {run.attempt_count} · Availability checked: {format_run_metric_timestamp(run.observed_at)}"
+    )
     if run.blocking_window_ids:
         st.caption(f"Blocking limits: {', '.join(run.blocking_window_ids)}")
     if run.reset_credit_available:
         st.info("A reset credit appears to be available. It will never be consumed automatically.")
+    resume_available, resume_reason = waiting_resume_gate(run)
     if st.button(
-        "Check availability and retry now",
+        "Refresh availability",
         key=f"retry-codex-{run.run_id}-{'compact' if compact else 'panel'}",
         use_container_width=True,
+        help="Refresh supported availability only. This action never launches or bypasses the scheduled controller retry.",
     ):
-        updated = retry_waiting_implementation(run.run_id, force=True)
-        if updated.status == "WAITING_FOR_EXECUTOR":
-            st.info("Codex is still unavailable. The automatic retry remains scheduled.")
+        updated = refresh_waiting_implementation_availability(run.run_id)
+        if updated.gate_outcome == "REFRESH_NO_LAUNCH_AVAILABLE":
+            st.info("Availability confirmed. No work was launched; the scheduled controller retry remains authoritative.")
+        elif updated.gate_outcome == "REFRESH_NO_LAUNCH_UNAVAILABLE":
+            st.info("Codex remains unavailable. No work was launched; the automatic retry remains scheduled.")
         else:
-            st.success("Codex is available. A fresh implementation attempt has started.")
+            st.info("Availability could not be confirmed. No work was launched; the controller retry remains scheduled.")
         st.rerun()
+    st.button(
+        "Resume now",
+        key=f"resume-codex-{run.run_id}-{'compact' if compact else 'panel'}",
+        disabled=not resume_available,
+        use_container_width=True,
+        help=resume_reason,
+    )
+    st.caption(f"Resume unavailable: {resume_reason}")
     with st.expander("Availability details", expanded=False):
         st.caption(f"Reason: {run.wait_reason or 'Temporary executor unavailability'}")
         if run.wait_reason_code:
@@ -1631,6 +1821,43 @@ def render_executor_wait_state(run, *, compact: bool = False) -> None:
         st.caption(f"App Server: {run.app_server_status or 'unknown'}")
         if run.last_safe_error:
             st.caption(run.last_safe_error)
+
+
+def render_execution_recovery_state(run, *, compact: bool = False) -> None:
+    """Render only controller-projected recovery data; no client-side recovery."""
+    status = str(run.status).upper()
+    if status == "NEEDS_INSPECTION":
+        st.error("The executor outcome is ambiguous. Automatic replay is disabled until governed inspection completes.")
+    elif status == "NEEDS_FRESH_AUTHORIZATION":
+        st.warning("This run needs fresh authorization before it can resume. No worker will be launched from this screen.")
+    else:
+        st.error("The worker could not be verified. The controller has paused recovery to avoid duplicate work.")
+    st.caption(f"{run.project_name} · {run.requirement_id} · Attempt {run.attempt_version or '—'}")
+    render_recovery_facts(run, compact=compact)
+    if run.last_safe_error:
+        st.caption(run.last_safe_error)
+    _, _, _, rationale = implementation_state_presentation(run)
+    st.info(f"Recovery safety: {rationale}")
+    outcomes = {
+        "NEEDS_INSPECTION": "Governed outcomes: confirm the outcome, request fresh authorization, or record a terminal failure. Blind replay is unavailable.",
+        "NEEDS_FRESH_AUTHORIZATION": "Governed outcomes: approve or reject the exact sealed recovery action in Workflow Inbox. This screen cannot launch work.",
+        "WORKER_INFRASTRUCTURE_FAILURE": "Governed outcomes: inspect the pre-work failure and use a bounded controller recovery only when it is offered. General replay is unavailable.",
+    }
+    st.caption(outcomes.get(status, "The controller determines the next governed outcome."))
+    action_label, action_available = recovery_review_action(run)
+    if st.button(
+        action_label,
+        key=f"review-recovery-{run.run_id}-{'compact' if compact else 'panel'}",
+        disabled=not action_available,
+        use_container_width=True,
+        help=(
+            "Open the controller-governed review. The Inbox cannot bypass recovery authorization."
+            if action_available
+            else "No controller-authorized recovery review is available for this state."
+        ),
+    ):
+        st.session_state[TOP_LEVEL_SECTION_STATE_KEY] = "Inbox"
+        st.rerun()
 
 
 def render_execution_control_summary(run) -> None:
@@ -1667,13 +1894,14 @@ def render_implementation_runs_panel(project_name: str) -> None:
 
         for inspection in inspections:
             run = inspection.run
+            display_status = implementation_state_presentation(run)[0]
             label = (
                 f"{run.requirement_id} — {run.requirement_title} · "
-                f"{inspection.display_status} · {format_run_timestamp(run.created_at)}"
+                f"{display_status} · {format_run_timestamp(run.created_at)}"
             )
             with st.expander(label, expanded=(inspection.tone == "active")):
                 status_left, status_middle, status_right = st.columns(3)
-                status_left.metric("Status", inspection.display_status)
+                status_left.metric("Status", display_status)
                 status_middle.metric("Started", format_run_timestamp(run.started_at))
                 status_right.metric("Finished", format_run_timestamp(run.finished_at))
                 st.caption(f"Run ID: {run.run_id}")
@@ -1681,6 +1909,8 @@ def render_implementation_runs_panel(project_name: str) -> None:
                 if inspection.tone == "active":
                     if run.status == "WAITING_FOR_EXECUTOR":
                         render_executor_wait_state(run)
+                    elif run.status in {"NEEDS_INSPECTION", "NEEDS_FRESH_AUTHORIZATION", "WORKER_INFRASTRUCTURE_FAILURE"}:
+                        render_execution_recovery_state(run)
                     else:
                         st.info("This implementation run is currently active.")
                 elif inspection.tone == "completed":
@@ -1688,7 +1918,16 @@ def render_implementation_runs_panel(project_name: str) -> None:
                 elif inspection.tone == "stale":
                     st.warning("This implementation run was reconciled as stale after its worker stopped.")
                 else:
-                    st.error("This implementation run failed.")
+                    st.error("This is a failed implementation run.")
+
+                if run.status in {
+                    "WAITING_FOR_EXECUTOR",
+                    "NEEDS_INSPECTION",
+                    "NEEDS_FRESH_AUTHORIZATION",
+                    "WORKER_INFRASTRUCTURE_FAILURE",
+                }:
+                    st.caption("Only bounded controller-projected evidence is available while recovery is unresolved.")
+                    continue
 
                 if run.summary:
                     st.write(run.summary)
@@ -1708,10 +1947,6 @@ def render_implementation_runs_panel(project_name: str) -> None:
                         st.warning(run.error)
                     else:
                         st.error(run.error)
-
-                if run.status == "WAITING_FOR_EXECUTOR":
-                    st.caption("Execution artifacts stay private while the run is paused.")
-                    continue
 
                 st.caption(
                     "Artifacts: "
@@ -2721,7 +2956,7 @@ def render_workflow_health_dashboard(snapshot) -> None:
                 "New reqs": "Requirements still marked NEW and awaiting workflow progression.",
                 "In progress": "Requirements currently being worked on.",
                 "Backlog": "Requirements intentionally queued for later prioritisation.",
-                "Pending tasks": "Tasks not yet marked DONE.",
+                "Pending tasks": "Tasks still marked TODO or IN_PROGRESS.",
                 "Blocked": "Active workflow items currently unable to progress.",
                 "Approvals": "Open approval requests waiting for a human decision.",
                 "Clarifications": "Open PM clarification requests waiting for an answer.",
@@ -2953,6 +3188,247 @@ def render_system_activity_dashboard(snapshot) -> None:
                 st.write(item.detail)
 
 
+def _context_package_row(package: ContextPackage) -> dict[str, object]:
+    budget = package.budget
+    cache_percent = round(100 * budget.reused_bytes / budget.selected_bytes) if budget.selected_bytes else 0
+    return {
+        "Package": package.package_id[:12],
+        "Work identity": f"{package.identity.requirement_id} · Task {package.identity.task_number}",
+        "Role / mode": f"{package.identity.role} · {package.identity.mode}",
+        "Freshness": package.freshness.title(),
+        "Budget": f"{budget.selected_bytes / 1024:.1f} KB / {budget.limit_bytes / 1024:.1f} KB",
+        "Cache": f"Reused {cache_percent}%",
+        "Outcome": "Measured evidence pending",
+    }
+
+
+def render_context_packages_dashboard(projects) -> None:
+    """Render the approved read-only R128 controller projection."""
+    st.caption(
+        "Inspect governed context composition, mandatory lineage, provenance, reuse, exclusions, "
+        "conflicts and evidence limits. This read-only view cannot assemble, approve or rerun work."
+    )
+    project_names = sorted({str(getattr(item, "name", "")) for item in projects if getattr(item, "name", "")})
+    if not project_names:
+        st.info("No governed projects are available for context inspection.")
+        return
+    project_name = st.selectbox("Project", project_names, key="context-packages-project")
+    package_store = ContextPackageStore(project_name)
+    packages = package_store.records()
+    invalid_records = package_store.invalid_record_count()
+    if invalid_records:
+        st.warning(
+            f"{invalid_records} corrupt context-package record(s) were isolated. "
+            "Valid packages remain inspectable; no corrupted record is treated as reusable evidence."
+        )
+    if not packages:
+        st.info(
+            "No context packages have been recorded for this project. Host-managed context remains unavailable, "
+            "and an empty package list does not imply zero context."
+        )
+        return
+
+    roles = ["All roles", *sorted({item.identity.role for item in packages})]
+    modes = ["All modes", *sorted({item.identity.mode for item in packages})]
+    freshness_values = ["All", "Fresh", "Stale", "Unavailable"]
+    role_col, mode_col, freshness_col = st.columns(3)
+    with role_col:
+        role = st.selectbox("Role", roles, key="context-packages-role")
+    with mode_col:
+        mode = st.selectbox("Mode", modes, key="context-packages-mode")
+    with freshness_col:
+        freshness = st.selectbox("Freshness", freshness_values, key="context-packages-freshness")
+    filtered = [
+        item for item in packages
+        if (role == "All roles" or item.identity.role == role)
+        and (mode == "All modes" or item.identity.mode == mode)
+        and (freshness == "All" or item.freshness == freshness.casefold())
+    ]
+    if not filtered:
+        st.info("No context packages match the current filters.")
+        return
+    filtered = sorted(filtered, key=lambda item: (item.assembled_at, item.package_id), reverse=True)
+    st.dataframe(
+        [_context_package_row(item) for item in filtered],
+        hide_index=True,
+        width="stretch",
+        column_config=_operations_column_config(
+            {
+                "Package": "Content-addressed package identity.",
+                "Work identity": "Approved requirement and task scope.",
+                "Role / mode": "Consumer and governed operating mode.",
+                "Freshness": "Whether every selected source still matches its hash.",
+                "Budget": "Measured selected bytes and configured byte ceiling.",
+                "Cache": "Attributable bytes reused from a compatible package.",
+                "Outcome": "Quality-controlled outcome evidence, when available.",
+            }
+        ),
+    )
+    labels = {
+        item.package_id: (
+            f"{item.identity.requirement_id} · Task {item.identity.task_number} · "
+            f"{item.identity.role} / {item.identity.mode} · {item.package_id[:10]}"
+        )
+        for item in filtered
+    }
+    selected_id = st.selectbox(
+        "Package detail",
+        list(labels),
+        format_func=lambda value: labels[value],
+        key="context-packages-selected",
+    )
+    package = next(item for item in filtered if item.package_id == selected_id)
+    st.markdown(
+        f"### {package.identity.requirement_id} · Task {package.identity.task_number}"
+    )
+    st.caption(
+        f"{package.identity.role} · {package.identity.mode} · {package.freshness.title()} · "
+        f"Read-only controller projection · {package.package_id[:16]}"
+    )
+    overview_tab, detail_tab, provenance_tab, outcomes_tab = st.tabs(
+        ["Overview", "Package detail", "Provenance", "Outcomes"]
+    )
+    with overview_tab:
+        st.markdown("#### Composition")
+        ratio = package.budget.selected_bytes / package.budget.limit_bytes
+        st.progress(min(1.0, ratio), text=(
+            f"{package.budget.selected_bytes / 1024:.1f} KB of "
+            f"{package.budget.limit_bytes / 1024:.1f} KB ({round(100 * ratio)}%)"
+        ))
+        composition: dict[str, int] = {}
+        for source in package.selected_sources:
+            composition[source.category] = composition.get(source.category, 0) + source.size_bytes
+        st.dataframe(
+            [
+                {"Source category": key.replace("_", " ").title(), "Measured bytes": value}
+                for key, value in sorted(composition.items())
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+        left, right = st.columns(2)
+        with left:
+            st.markdown("#### Mandatory lineage")
+            mandatory = [item for item in package.selected_sources if item.required]
+            for index, source in enumerate(mandatory, start=1):
+                st.markdown(f"**{index}. {source.title}**")
+                st.caption(
+                    f"{source.relationship} · {source.category.replace('_', ' ')} · "
+                    f"{source.content_sha256[:12]}"
+                )
+        with right:
+            st.markdown("#### Budget and reuse")
+            st.write(f"Selected: {package.budget.selected_bytes:,} bytes")
+            st.write(f"Mandatory: {package.budget.mandatory_bytes:,} bytes")
+            st.write(f"Reused: {package.budget.reused_bytes:,} bytes")
+            st.write(f"Newly assembled: {package.budget.new_bytes:,} bytes")
+            st.caption(package.cache_reason)
+        st.markdown("#### Expansion history")
+        st.dataframe(
+            [
+                {
+                    "Round": item.round_number,
+                    "Trigger": item.reason,
+                    "Added sources": len(item.added_source_ids),
+                    "Added bytes": item.added_bytes,
+                    "Outcome": item.outcome.title(),
+                }
+                for item in package.expansion_history
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+        st.markdown("#### Evidence limits")
+        st.info(package.host_context_limitation)
+        if package.budget.token_evidence == "unavailable":
+            st.caption("Token and provider-cache telemetry are unavailable for this package.")
+    with detail_tab:
+        st.markdown("#### Package identity")
+        st.dataframe(
+            [
+                {"Field": "Project namespace", "Value": package.identity.project_namespace},
+                {"Field": "Requirement", "Value": package.identity.requirement_id},
+                {"Field": "Task", "Value": str(package.identity.task_number)},
+                {"Field": "Role", "Value": package.identity.role},
+                {"Field": "Mode", "Value": package.identity.mode},
+                {"Field": "Capability", "Value": package.identity.capability},
+                {"Field": "Compatibility", "Value": package.compatibility_version},
+                {"Field": "Selection policy", "Value": package.selection_policy},
+                {"Field": "Privacy ceiling", "Value": package.allowed_privacy.title()},
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+        st.markdown("#### Content-addressed fingerprints")
+        st.dataframe(
+            [
+                {"Fingerprint": "Package", "SHA-256": package.package_id},
+                {"Fingerprint": "Source universe", "SHA-256": package.source_set_sha256},
+                {"Fingerprint": "Selection policy", "SHA-256": package.policy_sha256},
+                {"Fingerprint": "Capability", "SHA-256": package.capability_sha256},
+                {"Fingerprint": "Privacy", "SHA-256": package.privacy_sha256},
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+    with provenance_tab:
+        st.markdown("#### Provenance")
+        st.dataframe(
+            [
+                {
+                    "Source": item.title,
+                    "Relationship": item.relationship,
+                    "Privacy class": item.privacy_class.title(),
+                    "Freshness": item.freshness.title(),
+                    "Content hash": item.content_sha256[:16],
+                }
+                for item in package.selected_sources
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+        st.markdown("#### Exclusions")
+        if package.exclusions:
+            st.dataframe(
+                [
+                    {
+                        "Source": item.source_id,
+                        "Reason": item.explanation,
+                        "Privacy class": item.privacy_class.title(),
+                    }
+                    for item in package.exclusions
+                ],
+                hide_index=True,
+                width="stretch",
+            )
+        else:
+            st.caption("No sources were excluded from this package.")
+        st.markdown("#### Conflicts")
+        if package.conflicts:
+            st.dataframe(
+                [
+                    {
+                        "Topic": item.conflict_key,
+                        "Authoritative source": item.authoritative_source_id,
+                        "Contrary evidence": ", ".join(item.contrary_source_ids),
+                        "Resolution": item.resolution,
+                    }
+                    for item in package.conflicts
+                ],
+                hide_index=True,
+                width="stretch",
+            )
+        else:
+            st.caption("No conflicting evidence was detected.")
+    with outcomes_tab:
+        st.markdown("#### Outcome evidence")
+        st.info(
+            "Context-byte or cache improvement alone cannot authorize adoption. Compare compatible capability "
+            "windows using successful outcomes, deterministic quality, guardrails, retries, latency and downstream rework."
+        )
+        st.write("Decision: Inconclusive until sufficient comparable quality-controlled outcomes exist.")
+
+
 def render_operations_tab(projects) -> None:
     snapshot = operations_dashboard_snapshot(projects)
     st.subheader("Operations")
@@ -2967,6 +3443,7 @@ def render_operations_tab(projects) -> None:
             "Agent Performance",
             "Tool Usage",
             "Learning Progress",
+            "Context Packages",
             "System Activity",
         ]
     )
@@ -2979,6 +3456,7 @@ def render_operations_tab(projects) -> None:
         render_agent_performance_dashboard,
         render_tool_usage_dashboard,
         render_learning_progress_dashboard,
+        lambda _snapshot: render_context_packages_dashboard(projects),
         render_system_activity_dashboard,
     )
     for tab, renderer in zip(tabs, renderers):
@@ -4860,7 +5338,14 @@ def render_requirement_implementation_state(project_name: str, record: Requireme
             render_executor_wait_state(current_run, compact=True)
             render_execution_control_summary(current_run)
             return
+        if current_run.status in {"NEEDS_INSPECTION", "NEEDS_FRESH_AUTHORIZATION", "WORKER_INFRASTRUCTURE_FAILURE"}:
+            render_execution_recovery_state(current_run, compact=True)
+            render_execution_control_summary(current_run)
+            return
         if current_run.status in {"QUEUED", "RUNNING"}:
+            if implementation_state_presentation(current_run)[0] == "Resumed":
+                st.success("Resumed with fresh authority after the exact-once recovery gate.")
+                render_recovery_facts(current_run, compact=True)
             return
 
     if latest_run is None:
@@ -4872,13 +5357,19 @@ def render_requirement_implementation_state(project_name: str, record: Requireme
         render_execution_control_summary(latest_run)
         return
 
+    if latest_run.status in {"NEEDS_INSPECTION", "NEEDS_FRESH_AUTHORIZATION", "WORKER_INFRASTRUCTURE_FAILURE"}:
+        st.progress(implementation_progress_percent(latest_run.status))
+        render_execution_recovery_state(latest_run, compact=True)
+        render_execution_control_summary(latest_run)
+        return
+
     if latest_run.status in {"QUEUED", "RUNNING"}:
         st.progress(implementation_progress_percent(latest_run.status))
         st.caption(implementation_progress_message(latest_run.status))
         return
 
     with st.container(border=True):
-        st.caption(f"Latest implementation outcome: {latest_run.status}")
+        st.caption(f"Latest implementation outcome: {implementation_status_label(latest_run.status)}")
         st.progress(implementation_progress_percent(latest_run.status))
         st.caption(implementation_progress_message(latest_run.status))
         if latest_run.summary:

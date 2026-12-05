@@ -181,6 +181,12 @@ class PMFirstPartyEvidenceSource(PMContractModel):
     references: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
     selection_policy: str = ""
     omitted_count: int = Field(default=0, ge=0)
+    source_total_count: int = Field(default=0, ge=0)
+    scanned_count: int = Field(default=0, ge=0)
+    relevant_count: int = Field(default=0, ge=0)
+    relevant_omitted_count: int = Field(default=0, ge=0)
+    lineage_omitted_count: int = Field(default=0, ge=0)
+    source_truncated_count: int = Field(default=0, ge=0)
     reference_payload_size: int = Field(default=0, ge=0)
     reference_payload_unit: Literal["bytes"] = "bytes"
     measurement_provenance: str = ""

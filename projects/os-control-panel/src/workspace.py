@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from worker_contract import source_fingerprint as worker_source_fingerprint
+_WORKER_SOURCE_SHA256 = worker_source_fingerprint()
+
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 import base64
@@ -62,11 +65,21 @@ from github_publication import (
     draft_pr_description,
 )
 from runtime_capabilities import api_agents_enabled, web_app_frontend_bundle_installed, web_app_frontend_bundle_summary
-from control_plane.storage import atomic_write_json, control_data_dir, load_json, project_lock
+from control_plane.storage import (
+    append_history,
+    atomic_write_json,
+    atomic_write_text,
+    control_data_dir,
+    load_json,
+    project_lock,
+    read_history,
+)
 from executor_continuity import (
     CODEX_APP_SERVER_UNAVAILABLE,
     CODEX_EXECUTOR,
     CODEX_USAGE_LIMIT,
+    MAX_PRE_EXECUTION_RETRIES,
+    PRE_EXECUTION_RETRYABLE,
     WAITING_FOR_EXECUTOR,
     CodexAvailability,
     CodexAppServerClient,
@@ -75,7 +88,10 @@ from executor_continuity import (
     next_event,
     resolve_codex_executable,
     safe_error,
+    select_pre_execution_retry_decision,
     select_retry_decision,
+    unsupported_chatgpt_model_name,
+    eligibility_due,
 )
 from tenancy import active_user_id, active_user_label
 from tools.project_registry import ProjectLocation, list_project_locations, load_project_manifest, register_project, resolve_project
@@ -4755,14 +4771,14 @@ REQUIREMENT_BLOCK_PATTERN = re.compile(
     r"(.*?)(?=\n###\s+R\d+\s+—|\n---|\Z)",
     re.DOTALL,
 )
+# Discover headings before interpreting metadata; never search through another task.
 TASK_BLOCK_PATTERN = re.compile(
-    r"^##\s+Task\s+(\d+):\s+(.+?)\n\n"
-    r"Type:\s+(.+?)\n"
-    r"Status:\s+(.+?)\n"
-    r"Requirement(?:s)?:\s+(.+?)\n\n"
-    r"(.*?)(?=^##\s+Task\s+\d+:|\Z)",
-    re.DOTALL | re.MULTILINE,
+    r"^##[ \t]+Task[ \t]+(\d+):[ \t]*([^\r\n]+)(?:\r?\n|\Z)",
+    re.MULTILINE,
 )
+
+EXECUTABLE_TASK_STATUSES = frozenset({"TODO", "IN_PROGRESS"})
+TERMINAL_TASK_STATUSES = frozenset({"DONE", "RETIRED", "SUPERSEDED"})
 
 ACTIVE_HEADER = "## Active Requirements"
 BACKLOG_HEADER = "## Backlog (Not yet prioritised)"
@@ -4782,7 +4798,19 @@ MANUAL_VERIFICATION_FILE = RUNTIME_DATA_DIR / "manual_verifications.json"
 AGENT_UPLOAD_DIR = RUNTIME_DATA_DIR / "agent_uploads"
 IMPLEMENTATION_LOG_DIR = RUNTIME_DATA_DIR / "implementation_logs"
 _LEGACY_IMPLEMENTATION_LOG_DIR = IMPLEMENTATION_LOG_DIR
-IMPLEMENTATION_ACTIVE_STATES = {"QUEUED", "RUNNING", WAITING_FOR_EXECUTOR}
+NEEDS_INSPECTION = "NEEDS_INSPECTION"
+NEEDS_FRESH_AUTHORIZATION = "NEEDS_FRESH_AUTHORIZATION"
+WORKER_INFRASTRUCTURE_FAILURE = "WORKER_INFRASTRUCTURE_FAILURE"
+IMPLEMENTATION_ACTIVE_STATES = {
+    "QUEUED", "RUNNING", WAITING_FOR_EXECUTOR,
+    NEEDS_INSPECTION, NEEDS_FRESH_AUTHORIZATION, WORKER_INFRASTRUCTURE_FAILURE,
+}
+IMPLEMENTATION_PRIVACY_SAFE_STATES = {
+    WAITING_FOR_EXECUTOR,
+    NEEDS_INSPECTION,
+    NEEDS_FRESH_AUTHORIZATION,
+    WORKER_INFRASTRUCTURE_FAILURE,
+}
 IMPLEMENTATION_PROCESS_STATES = {"QUEUED", "RUNNING"}
 SPRINT_ACTIVE_STATES = {"PLANNING", "ACTIVE", "BLOCKED", "READY_TO_CLOSE"}
 IMPLEMENTATION_STALE_MINUTES = 5
@@ -4894,6 +4922,8 @@ class TaskBlock:
     status: str
     requirements: tuple[str, ...]
     body: str
+    task_type_explicit: bool = True
+    metadata_issues: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -5019,6 +5049,7 @@ class ImplementationRun:
     observed_at: str = ""
     attempt_count: int = 0
     retry_check_count: int = 0
+    pre_execution_retry_count: int = 0
     last_attempt_at: str = ""
     last_exit_code: int | None = None
     last_safe_error: str = ""
@@ -5043,6 +5074,14 @@ class ImplementationRun:
     task_fingerprints: dict[str, str] | None = None
     executor_policy_version: str = ""
     executor_attempts: tuple[dict[str, object], ...] = ()
+    safe_category: str = ""
+    safe_code: str = ""
+    evidence_source: str = ""
+    gate_outcome: str = ""
+
+    managed_model: str = ""
+    managed_model_selection_reason: str = ""
+    startup_evidence: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -5183,6 +5222,9 @@ IMPLEMENTATION_PROGRESS_BY_STATUS = {
     "QUEUED": 10,
     "RUNNING": 55,
     WAITING_FOR_EXECUTOR: 65,
+    NEEDS_INSPECTION: 70,
+    NEEDS_FRESH_AUTHORIZATION: 70,
+    WORKER_INFRASTRUCTURE_FAILURE: 70,
     "COMPLETED": 100,
     "FAILED": 100,
 }
@@ -5191,6 +5233,9 @@ IMPLEMENTATION_PROGRESS_MESSAGE_BY_STATUS = {
     "QUEUED": "Implementation is queued and waiting for the background worker to start.",
     "RUNNING": "Implementation is running; Codex is working through the OS workflow.",
     WAITING_FOR_EXECUTOR: "Implementation is safely paused until Codex execution is available again.",
+    NEEDS_INSPECTION: "The last executor outcome is ambiguous and needs governed inspection before any replay.",
+    NEEDS_FRESH_AUTHORIZATION: "A fresh implementation authorization is required before execution can continue.",
+    WORKER_INFRASTRUCTURE_FAILURE: "The worker could not be verified; execution is paused for infrastructure recovery.",
     "COMPLETED": "Implementation finished; review the summary below.",
     "FAILED": "Implementation stopped with an error; review the error below.",
 }
@@ -5368,6 +5413,7 @@ class ProjectWorkflowHealth:
     active_runs: int
     failed_runs: int
     quality_status: str
+    quality_review_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -5876,9 +5922,9 @@ def run_project_qa_review(project_name: str, mode: str = "deterministic") -> QAR
         summary_text = "FAIL: no parseable pass/fail summary was found."
     else:
         passed, total = summary
-        status = "PASS" if completed.returncode == 0 else "FAIL"
+        status = "PASS" if completed.returncode == 0 and passed == total and total > 0 and not failures else "FAIL"
         summary_text = f"{status}: {passed}/{total} passing ({mode})"
-    confidence = qa_reliability_statement(summary, completed.returncode)
+    confidence = qa_reliability_statement(summary, completed.returncode or int(bool(failures)))
     try:
         runner_label = str(runner_path.relative_to(_project_path(project_name)))
     except ValueError:
@@ -5928,10 +5974,22 @@ def _quality_review_from_dict(raw_item: dict[str, object]) -> QualityReviewRecor
 
 
 def list_quality_reviews(project_name: str, *, mode: str | None = None) -> list[QualityReviewRecord]:
+    canonical_reviews: list[QualityReviewRecord] = []
+    if mode in (None, "deterministic"):
+        from control_plane.qa import project_view, source_digest
+        view = project_view(project_name, source_sha256=source_digest(_project_path(project_name)))
+        if view is not None:
+            canonical_reviews = [_quality_review_from_dict({
+                "review_id": view["id"], "project_name": project_name, "mode": "deterministic",
+                "status": view["status"], "runner_path": "tools/qa_baseline_runner.py",
+                "summary": view["summary"], "failures": view["failures"],
+                "confidence": "High confidence" if view["status"] == "PASS" else "Low confidence",
+                "raw_output": "", "reviewed_at": view["occurred_at"],
+            })]
     items = [item for item in _load_quality_reviews() if str(item.get("project_name", "")) == project_name]
     if mode is not None:
         items = [item for item in items if str(item.get("mode", "")) == mode]
-    return [
+    return canonical_reviews + [
         _quality_review_from_dict(item)
         for item in sorted(items, key=lambda candidate: str(candidate.get("reviewed_at", "")), reverse=True)
     ]
@@ -5943,6 +6001,13 @@ def latest_quality_review(project_name: str, *, mode: str = "deterministic") -> 
 
 
 def record_project_qa_review(project_name: str, mode: str = "deterministic") -> QualityReviewRecord:
+    if project_name == "os-control-panel" and mode == "deterministic":
+        from control_plane.qa import execute_baseline
+        execute_baseline(project_name)
+        review = latest_quality_review(project_name, mode=mode)
+        if review is None:
+            raise ValueError("QA baseline did not produce evidence")
+        return review
     snapshot = run_project_qa_review(project_name, mode=mode)
     status = "PASS" if snapshot.summary.startswith("PASS:") else "FAIL"
     review = {
@@ -6809,56 +6874,150 @@ def parse_requirement_outcome_profile(description: str) -> RequirementOutcomePro
     )
 
 
+def _task_semantics(task: TaskBlock) -> tuple:
+    return (task.number, task.title, task.task_type, task.status,
+            task.requirements, task.body, task.task_type_explicit, task.metadata_issues)
+
+
 def _parse_task_document(text: str) -> TaskDocument:
     matches = list(TASK_BLOCK_PATTERN.finditer(text))
+    candidate_headings = list(re.finditer(r"^##[ \t]+Task[ \t]+(?:\d[^\r\n]*|[^\r\n]*:[^\r\n]*)", text, re.MULTILINE))
+    if len(candidate_headings) != len(matches):
+        valid_starts = {match.start() for match in matches}
+        invalid = next(heading for heading in candidate_headings if heading.start() not in valid_starts)
+        identity = invalid.group(0).split("Task", 1)[1].split(":", 1)[0].strip()[:40]
+        raise ValueError(f"Task {identity or '(missing identity)'} heading has missing or invalid identity/title")
     if not matches:
-        return TaskDocument(intro=text.rstrip(), tasks=())
-
-    intro = text[: matches[0].start()].rstrip()
+        return TaskDocument(intro=text, tasks=())
     tasks: list[TaskBlock] = []
-    for match in matches:
-        tasks.append(
-            TaskBlock(
-                number=int(match.group(1)),
-                title=match.group(2).strip(),
-                task_type=match.group(3).strip(),
-                status=match.group(4).strip(),
-                requirements=tuple(re.findall(r"\bR\d+\b", match.group(5))),
-                body=match.group(6).rstrip(),
-            )
-        )
-    return TaskDocument(intro=intro, tasks=tuple(tasks))
+    seen: set[int] = set()
+    for index, match in enumerate(matches):
+        number = int(match.group(1))
+        if not match.group(2).strip():
+            raise ValueError(f"Task {number} heading has missing title")
+        seen.add(number)
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        raw = text[match.start():end]
+        content = text[match.end():end]
+        fields: dict[str, str] = {}
+        offset = 0
+        for line in content.splitlines(keepends=True):
+            stripped = line.strip()
+            if not stripped:
+                offset += len(line)
+                continue
+            metadata = re.fullmatch(r"(Type|Status|Requirements?):[ \t]*(.*)", stripped)
+            if not metadata:
+                break
+            key = "Requirement" if metadata.group(1).startswith("Requirement") else metadata.group(1)
+            if key in fields:
+                raise ValueError(f"Task {number} has duplicate {key} metadata")
+            fields[key] = metadata.group(2).strip()
+            offset += len(line)
+        status = fields.get("Status", "")
+        if status not in EXECUTABLE_TASK_STATUSES | TERMINAL_TASK_STATUSES:
+            raise ValueError(f"Task {number} has missing or invalid Status metadata")
+        task_type = fields.get("Type", "")
+        links = fields.get("Requirement", "")
+        if links and not re.fullmatch(r"R\d+(?:[ \t]*,[ \t]*R\d+)*", links):
+            raise ValueError(f"Task {number} has invalid Requirement metadata")
+        requirements = tuple(re.findall(r"R\d+", links))
+        if len(set(requirements)) != len(requirements):
+            raise ValueError(f"Task {number} has duplicate Requirement links")
+        if status in EXECUTABLE_TASK_STATUSES and task_type and task_type not in {"Feature Task", "Validation Task"}:
+            raise ValueError(f"Task {number} has invalid Type metadata")
+        if status in EXECUTABLE_TASK_STATUSES and number != 0:
+            if not task_type:
+                raise ValueError(f"Task {number} is missing the required Type field")
+            if not requirements:
+                raise ValueError(f"Task {number} is missing the required Requirement field")
+        # The existing scaffold Task 0 keeps its narrow validation identity.
+        if not task_type and number == 0:
+            task_type = "Validation Task"
+        task = TaskBlock(number=number, title=match.group(2).strip(), task_type=task_type,
+                         status=status, requirements=requirements,
+                         body=content[offset:].rstrip(), task_type_explicit="Type" in fields,
+                         metadata_issues=tuple(issue for issue,missing in [("missing_type", "Type" not in fields), ("missing_requirement", not requirements), ("legacy_type", bool(task_type and task_type not in {"Feature Task", "Validation Task"}))] if missing))
+        # Private non-dataclass attributes keep source out of asdict()/inspection
+        # and existing identity seals. Reuse raw bytes only for identical semantics.
+        object.__setattr__(task, "_source_raw", raw)
+        object.__setattr__(task, "_source_semantics", _task_semantics(task))
+        tasks.append(task)
+    for number in seen:
+        group = [task for task in tasks if task.number == number]
+        if len(group) > 1:
+            if any(task.status in EXECUTABLE_TASK_STATUSES for task in group):
+                raise ValueError(f"Task {number} has a duplicate identity involving actionable work")
+            for task in group:
+                object.__setattr__(task, "metadata_issues", (*task.metadata_issues, "duplicate_terminal_identity"))
+                object.__setattr__(task, "_source_semantics", _task_semantics(task))
+    document = TaskDocument(intro=text[:matches[0].start()], tasks=tuple(tasks))
+    object.__setattr__(document, "_source_raw", text)
+    object.__setattr__(document, "_source_semantics", (document.intro, tuple(_task_semantics(t) for t in tasks)))
+    return document
 
 
 def load_task_document(project_name: str) -> TaskDocument:
     path = _tasks_path(project_name)
-    text = path.read_text()
-    return _parse_task_document(text)
+    with path.open(newline="") as handle:
+        text = handle.read()
+    try:
+        return _parse_task_document(text)
+    except ValueError as exc:
+        raise ValueError(f"{project_name}: {exc}") from exc
 
 
 def _render_task_block(task: TaskBlock) -> str:
+    if getattr(task, "_source_semantics", None) == _task_semantics(task):
+        return task._source_raw
     requirement_label = "Requirements" if len(task.requirements) != 1 else "Requirement"
     requirements_text = ", ".join(task.requirements)
     parts = [
         f"## Task {task.number}: {task.title}",
         "",
-        f"Type: {task.task_type}",
-        f"Status: {task.status}",
-        f"{requirement_label}: {requirements_text}",
-        "",
-        task.body.rstrip(),
     ]
+    if task.task_type_explicit:
+        parts.append(f"Type: {task.task_type}")
+    parts.extend(
+        [
+            f"Status: {task.status}",
+            f"{requirement_label}: {requirements_text}",
+            "",
+            task.body.rstrip(),
+        ]
+    )
     return "\n".join(parts).rstrip()
 
 
+def task_is_executable(task: TaskBlock) -> bool:
+    return task.status.strip().upper() in EXECUTABLE_TASK_STATUSES
+
+
+def task_is_terminal(task: TaskBlock) -> bool:
+    return task.status.strip().upper() in TERMINAL_TASK_STATUSES
+
+
+def render_task_document(document: TaskDocument) -> str:
+    if getattr(document, "_source_semantics", None) == (
+        document.intro, tuple(_task_semantics(task) for task in document.tasks)
+    ):
+        return document._source_raw
+    rendered = document.intro
+    if document.tasks and rendered and not rendered.endswith(("\n\n", "\r\n\r\n")):
+        rendered = rendered.rstrip() + "\n\n"
+    for index, task in enumerate(document.tasks):
+        block = _render_task_block(task)
+        if getattr(task, "_source_semantics", None) == _task_semantics(task):
+            rendered += block
+            if index < len(document.tasks)-1 and not block.endswith("\n"):
+                rendered += "\n\n"
+        else:
+            rendered += block.rstrip() + ("\n\n" if index < len(document.tasks)-1 else "\n")
+    return rendered if document.tasks else rendered.rstrip() + "\n"
+
+
 def save_task_document(project_name: str, document: TaskDocument) -> None:
-    rendered_tasks = "\n\n".join(_render_task_block(task) for task in document.tasks)
-    rendered = document.intro.rstrip()
-    if rendered_tasks:
-        rendered = f"{rendered}\n\n{rendered_tasks}\n"
-    else:
-        rendered = f"{rendered}\n"
-    _tasks_path(project_name).write_text(rendered)
+    atomic_write_text(_tasks_path(project_name), render_task_document(document))
 
 
 def load_requirement_document(project_name: str) -> RequirementDocument:
@@ -7093,6 +7252,7 @@ def delete_requirement(project_name: str, requirement_id: str) -> RequirementDel
                 status=task.status,
                 requirements=remaining_requirements,
                 body=task.body,
+                task_type_explicit=task.task_type_explicit,
             )
         )
 
@@ -7611,6 +7771,9 @@ def _implementation_run_from_dict(raw_run: dict[str, object]) -> ImplementationR
         requirement_id=str(raw_run["requirement_id"]),
         requirement_title=str(raw_run.get("requirement_title", "")),
         status=str(raw_run["status"]),
+        managed_model=str(raw_run.get("managed_model", "")),
+        managed_model_selection_reason=str(raw_run.get("managed_model_selection_reason", "")),
+        startup_evidence=dict(raw_run.get("startup_evidence") or {}),
         summary=str(raw_run.get("summary", "")),
         error=str(raw_run.get("error", "")),
         created_at=str(raw_run.get("created_at", "")),
@@ -7628,6 +7791,7 @@ def _implementation_run_from_dict(raw_run: dict[str, object]) -> ImplementationR
         observed_at=str(raw_run.get("observed_at", "")),
         attempt_count=int(raw_run.get("attempt_count", 0) or 0),
         retry_check_count=int(raw_run.get("retry_check_count", 0) or 0),
+        pre_execution_retry_count=int(raw_run.get("pre_execution_retry_count", 0) or 0),
         last_attempt_at=str(raw_run.get("last_attempt_at", "")),
         last_exit_code=int(last_exit_code) if last_exit_code is not None else None,
         last_safe_error=str(raw_run.get("last_safe_error", "")),
@@ -7657,6 +7821,10 @@ def _implementation_run_from_dict(raw_run: dict[str, object]) -> ImplementationR
         executor_attempts=tuple(
             dict(value) for value in raw_run.get("executor_attempts", ()) if isinstance(value, dict)
         ),
+        safe_category=str(raw_run.get("safe_category", "")),
+        safe_code=str(raw_run.get("safe_code", "")),
+        evidence_source=str(raw_run.get("evidence_source", "")),
+        gate_outcome=str(raw_run.get("gate_outcome", "")),
     )
 
 
@@ -8755,6 +8923,7 @@ def reconcile_web_app_requirement_after_verification(project_name: str, requirem
                     status="DONE",
                     requirements=task.requirements,
                     body=task.body,
+                    task_type_explicit=task.task_type_explicit,
                 )
             )
             updated_count += 1
@@ -9014,6 +9183,7 @@ def request_release_delivery_approval(project_name: str, record: RequirementReco
         "implementation_run_id": latest_run.run_id if latest_run is not None else "",
         "implementation_status": latest_run.status if latest_run is not None else "NOT_RECORDED",
         "implementation_summary": latest_run.summary if latest_run is not None else "",
+        "quality_review_id": latest_review.review_id if latest_review is not None else "",
         "quality_status": latest_review.status if latest_review is not None else "NOT_RECORDED",
         "quality_summary": latest_review.summary if latest_review is not None else "",
         "git_branch": change_plan.branch,
@@ -11661,7 +11831,12 @@ def _read_text_excerpt(path_str: str, *, max_chars: int = 2400, tail_lines: int 
 def implementation_run_inspection(run: ImplementationRun) -> ImplementationRunInspection:
     if run.status in IMPLEMENTATION_ACTIVE_STATES:
         tone: Literal["active", "completed", "failed", "stale"] = "active"
-        display_status = "Waiting for Codex" if run.status == WAITING_FOR_EXECUTOR else run.status.title()
+        display_status = {
+            WAITING_FOR_EXECUTOR: "Waiting automatically",
+            NEEDS_INSPECTION: "Needs inspection",
+            NEEDS_FRESH_AUTHORIZATION: "Needs fresh authorization",
+            WORKER_INFRASTRUCTURE_FAILURE: "Worker infrastructure failure",
+        }.get(run.status, run.status.title())
     elif run.status == "COMPLETED":
         tone = "completed"
         display_status = "Completed"
@@ -11670,19 +11845,82 @@ def implementation_run_inspection(run: ImplementationRun) -> ImplementationRunIn
         display_status = "Failed (stale worker)"
     else:
         tone = "failed"
-        display_status = "Failed"
+        display_status = "Failed implementation"
 
-    output_excerpt = "" if run.status == WAITING_FOR_EXECUTOR else _read_text_excerpt(run.output_path, max_chars=2000)
-    log_excerpt = "" if run.status == WAITING_FOR_EXECUTOR else _read_text_excerpt(run.log_path, max_chars=2400, tail_lines=40)
+    privacy_safe = run.status in IMPLEMENTATION_PRIVACY_SAFE_STATES
+    projected_run = (
+        replace(
+            run,
+            summary="",
+            error="",
+            output_path="",
+            log_path="",
+            events=_safe_recovery_event_projection(run.events),
+        )
+        if privacy_safe
+        else run
+    )
+    output_excerpt = "" if privacy_safe else _read_text_excerpt(run.output_path, max_chars=2000)
+    log_excerpt = "" if privacy_safe else _read_text_excerpt(run.log_path, max_chars=2400, tail_lines=40)
     return ImplementationRunInspection(
-        run=run,
+        run=projected_run,
         display_status=display_status,
         tone=tone,
-        output_available=bool(run.output_path and Path(run.output_path).exists()),
-        log_available=bool(run.log_path and Path(run.log_path).exists()),
+        output_available=bool(not privacy_safe and run.output_path and Path(run.output_path).exists()),
+        log_available=bool(not privacy_safe and run.log_path and Path(run.log_path).exists()),
         output_excerpt=output_excerpt,
         log_excerpt=log_excerpt,
     )
+
+
+def _safe_recovery_event_projection(
+    events: tuple[dict[str, object], ...],
+) -> tuple[dict[str, object], ...]:
+    """Return a bounded allowlisted event timeline for recovery UI states."""
+    allowed_events = {
+        "implementation_queued",
+        "initial_attempt_scheduled",
+        "expired_interactive_handoff_waiting",
+        "executor_wait_started",
+        "availability_refreshed_no_launch",
+        "pre_execution_retry_scheduled",
+        "execution_needs_inspection",
+        "worker_infrastructure_failure",
+        "attempt_scheduled",
+        "attempt_started",
+        "attempt_resumed",
+    }
+    allowed_fields = {
+        "occurred_at",
+        "category",
+        "availability",
+        "retry_after",
+        "retry_strategy",
+        "attempt_id",
+    }
+    projected: list[dict[str, object]] = []
+    for item in events[-20:]:
+        event_type = str(item.get("event", "")).strip()
+        if event_type not in allowed_events:
+            continue
+        safe_item: dict[str, object] = {"event": event_type}
+        for key in allowed_fields:
+            raw_value = item.get(key)
+            if not isinstance(raw_value, (str, int, float, bool)):
+                continue
+            value = str(raw_value).strip()
+            if (
+                not value
+                or len(value) > 96
+                or "/" in value
+                or "\\" in value
+                or "@" in value
+                or "token" in value.casefold()
+            ):
+                continue
+            safe_item[key] = value
+        projected.append(safe_item)
+    return tuple(projected[-8:])
 
 
 def recent_implementation_run_inspections(
@@ -11991,6 +12229,16 @@ def reconcile_implementation_runs(project_name: str | None = None) -> list[Imple
                 # not a stale worker merely because no child has claimed it yet.
                 continue
 
+            startup = run.get("startup_evidence") or {}
+            if (startup.get("code") in {"WORKER_SOURCE_INCOMPATIBLE", "WORKER_UPDATE_CONTRACT_INCOMPATIBLE",
+                                        "WORKER_STARTUP_TRANSIENT", "WORKER_STARTUP_UNKNOWN"}
+                    and startup.get("code") == run.get("safe_code")
+                    and startup.get("attempt_id") == run.get("attempt_id")
+                    and run.get("evidence_source") == "managed_worker_startup_v1"):
+                run["status"] = NEEDS_INSPECTION if startup.get("stage") == "dispatch" else WORKER_INFRASTRUCTURE_FAILURE
+                changed = True
+                continue
+
             worker_pid = run.get("worker_pid")
             if worker_pid is not None:
                 try:
@@ -12026,14 +12274,29 @@ def reconcile_implementation_runs(project_name: str | None = None) -> list[Imple
             if worker_pid is None and (age_minutes is None or age_minutes < IMPLEMENTATION_STALE_MINUTES):
                 continue
 
-            run["status"] = "FAILED"
-            run["finished_at"] = now
-            run["error"] = (
-                "Implementation worker identity or heartbeat could not be verified, so this run was marked failed "
-                "during reconciliation."
+            attempts = run.get("executor_attempts", ())
+            substantive = any(
+                isinstance(item, dict) and bool(item.get("substantive_work_began", False))
+                for item in attempts if isinstance(attempts, (list, tuple))
             )
-            run["last_safe_error"] = run["error"]
-            run["events"] = next_event(run.get("events", []), "worker_reconciled_failed")
+            if substantive:
+                run["status"] = NEEDS_INSPECTION
+                run["error"] = ""
+                run["finished_at"] = ""
+                run["last_safe_error"] = "Worker identity was lost after substantive work began; replay is disabled."
+                run["safe_category"] = "worker_identity_ambiguous"
+                run["safe_code"] = "WORKER_IDENTITY_AMBIGUOUS"
+                run["gate_outcome"] = "inspection_required"
+                run["events"] = next_event(run.get("events", []), "worker_reconciled_needs_inspection")
+            else:
+                run["status"] = WORKER_INFRASTRUCTURE_FAILURE
+                run["finished_at"] = ""
+                run["error"] = ""
+                run["last_safe_error"] = "Implementation worker identity or heartbeat could not be verified before substantive work began."
+                run["safe_category"] = "worker_infrastructure_failure"
+                run["safe_code"] = "WORKER_IDENTITY_UNVERIFIED"
+                run["gate_outcome"] = "recovery_review_required"
+                run["events"] = next_event(run.get("events", []), "worker_reconciled_infrastructure_failure")
             changed = True
 
         if changed:
@@ -13174,6 +13437,9 @@ def update_implementation_run(
     run_id: str,
     *,
     status: str | None = None,
+    managed_model: str | None = None,
+    managed_model_selection_reason: str | None = None,
+    startup_evidence: dict[str, object] | None = None,
     summary: str | None = None,
     error: str | None = None,
     created_at: str | None = None,
@@ -13191,6 +13457,7 @@ def update_implementation_run(
     observed_at: str | None = None,
     attempt_count: int | None = None,
     retry_check_count: int | None = None,
+    pre_execution_retry_count: int | None = None,
     last_attempt_at: str | None = None,
     last_exit_code: int | None = None,
     last_safe_error: str | None = None,
@@ -13206,6 +13473,10 @@ def update_implementation_run(
     authorization_expires_at: str | None = None,
     executor_policy_version: str | None = None,
     executor_attempts: tuple[dict[str, object], ...] | None = None,
+    safe_category: str | None = None,
+    safe_code: str | None = None,
+    evidence_source: str | None = None,
+    gate_outcome: str | None = None,
     event: tuple[str, dict[str, object]] | None = None,
     expected_attempt_id: str | None = None,
     expected_statuses: tuple[str, ...] | None = None,
@@ -13232,6 +13503,9 @@ def update_implementation_run(
 
         updates = {
             "status": status,
+            "managed_model": managed_model,
+            "managed_model_selection_reason": managed_model_selection_reason,
+            "startup_evidence": startup_evidence,
             "summary": summary,
             "error": error,
             "created_at": created_at,
@@ -13249,6 +13523,7 @@ def update_implementation_run(
             "observed_at": observed_at,
             "attempt_count": attempt_count,
             "retry_check_count": retry_check_count,
+            "pre_execution_retry_count": pre_execution_retry_count,
             "last_attempt_at": last_attempt_at,
             "last_exit_code": last_exit_code,
             "last_safe_error": last_safe_error,
@@ -13264,6 +13539,10 @@ def update_implementation_run(
             "authorization_expires_at": authorization_expires_at,
             "executor_policy_version": executor_policy_version,
             "executor_attempts": list(executor_attempts) if executor_attempts is not None else None,
+            "safe_category": safe_category,
+            "safe_code": safe_code,
+            "evidence_source": evidence_source,
+            "gate_outcome": gate_outcome,
         }
         for key, value in updates.items():
             if value is not None:
@@ -13355,6 +13634,452 @@ def mark_implementation_waiting(
         return _implementation_run_from_dict(matching)
 
 
+def mark_implementation_needs_inspection(
+    run_id: str,
+    *,
+    category: str,
+    safe_code: str,
+    detail: str,
+    app_server_status: str = "unknown",
+    expected_attempt_id: str | None = None,
+) -> ImplementationRun:
+    """Freeze an ambiguous attempt without replaying substantive work."""
+    return update_implementation_run(
+        run_id,
+        status=NEEDS_INSPECTION,
+        error="",
+        finished_at="",
+        last_safe_error=safe_error(detail) or "Executor outcome needs inspection.",
+        safe_category=category or "unknown_executor_failure",
+        safe_code=safe_code or "NEEDS_INSPECTION",
+        evidence_source="controller_classification",
+        gate_outcome="inspection_required",
+        app_server_status=app_server_status,
+        clear_worker_pid=True,
+        event=("execution_needs_inspection", {"category": category or "unknown_executor_failure"}),
+        expected_attempt_id=expected_attempt_id,
+        expected_statuses=("RUNNING", "QUEUED"),
+    )
+
+
+def mark_implementation_pre_execution_retry(
+    run_id: str,
+    *,
+    availability: CodexAvailability,
+    exit_code: int | None,
+    detail: str,
+    expected_attempt_id: str,
+) -> ImplementationRun:
+    """Persist one bounded retry after a proven zero-work executor rejection."""
+    project_name = _implementation_project_for_run(run_id)
+    lock_name = project_name or "os-control-panel"
+    with project_lock(lock_name):
+        raw_runs = _load_implementation_runs(project_name)
+        matching = next((run for run in raw_runs if run.get("run_id") == run_id), None)
+        if matching is None:
+            raise ValueError(f"Implementation run not found: {run_id}")
+        if str(matching.get("attempt_id", "")) != expected_attempt_id:
+            raise RuntimeError("Stale implementation attempt")
+        if str(matching.get("status", "")).upper() not in {"RUNNING", "QUEUED"}:
+            raise RuntimeError("Implementation run state changed")
+        retry_count = int(matching.get("pre_execution_retry_count", 0) or 0)
+        if retry_count >= MAX_PRE_EXECUTION_RETRIES:
+            raise RuntimeError("Pre-execution retry limit reached")
+        retry = select_pre_execution_retry_decision(
+            availability,
+            retry_count=retry_count,
+        )
+        if retry.strategy == "pre_execution_bounded_backoff":
+            jitter_seconds = int(
+                hashlib.sha256(f"{run_id}:pre-execution:{retry_count}".encode()).hexdigest()[:4], 16
+            ) % 16
+            retry = RetryDecision(
+                retry_after=(
+                    datetime.fromisoformat(retry.retry_after) + timedelta(seconds=jitter_seconds)
+                ).isoformat(),
+                strategy=f"{retry.strategy}_with_jitter",
+                blocking_window_ids=retry.blocking_window_ids,
+            )
+        matching.update(
+            {
+                "status": WAITING_FOR_EXECUTOR,
+                "wait_reason": "Codex rejected the attempt before any implementation work began.",
+                "wait_reason_code": PRE_EXECUTION_RETRYABLE,
+                "retry_after": retry.retry_after,
+                "retry_strategy": retry.strategy,
+                "availability": availability.to_dict(),
+                "observed_at": availability.observed_at,
+                "last_exit_code": exit_code,
+                "last_safe_error": safe_error(detail),
+                "blocking_window_ids": list(retry.blocking_window_ids),
+                "reset_credit_available": availability.reset_credit_available,
+                "app_server_status": "healthy",
+                "pre_execution_retry_count": retry_count + 1,
+                "safe_category": "pre_execution_startup_failure",
+                "safe_code": PRE_EXECUTION_RETRYABLE,
+                "evidence_source": "controller_classification",
+                "gate_outcome": "bounded_retry",
+                "finished_at": "",
+                "error": "",
+                "worker_pid": None,
+            }
+        )
+        matching["events"] = next_event(
+            matching.get("events", []),
+            "pre_execution_retry_scheduled",
+            retry_number=retry_count + 1,
+            retry_after=retry.retry_after,
+            retry_strategy=retry.strategy,
+        )
+        _save_implementation_runs(raw_runs, project_name)
+        return _implementation_run_from_dict(matching)
+
+
+def recover_zero_work_implementation_inspection(
+    run_id: str,
+    *,
+    authorization_event_id: str,
+    availability: CodexAvailability | None,
+) -> ImplementationRun:
+    """Recover one exact legacy inspection proven to contain no executor work.
+
+    This migration is deliberately narrower than ordinary retry: it requires a
+    Product Director intent naming the exact run, canonical continuity, one or
+    more privacy-safe zero-work observations, and zero-byte managed output.
+    """
+    project_name = _implementation_project_for_run(run_id)
+    if not project_name:
+        raise ValueError(f"Implementation run not found: {run_id}")
+    authorization = next(
+        (
+            item for item in read_history(project_name, limit=1_000_000)
+            if item.get("event_id") == authorization_event_id
+            and item.get("event_type") == "intent_recorded"
+            and item.get("actor") == "product-director"
+            and run_id in str(item.get("intent", ""))
+        ),
+        None,
+    )
+    if authorization is None:
+        raise ValueError("Exact Product Director zero-work recovery authorization is required")
+
+    with project_lock(project_name):
+        raw_runs = _load_implementation_runs(project_name)
+        matching = next((run for run in raw_runs if run.get("run_id") == run_id), None)
+        if matching is None:
+            raise ValueError(f"Implementation run not found: {run_id}")
+        already_recovered = any(
+            isinstance(item, dict)
+            and item.get("event") == "zero_work_inspection_recovered"
+            and item.get("authorization_event_id") == authorization_event_id
+            for item in matching.get("events", [])
+        )
+        if already_recovered and str(matching.get("status", "")).upper() in {
+            WAITING_FOR_EXECUTOR, "QUEUED", "RUNNING"
+        }:
+            return _implementation_run_from_dict(matching)
+        if str(matching.get("status", "")).upper() != NEEDS_INSPECTION:
+            raise ValueError("Only a NEEDS_INSPECTION run can use zero-work recovery")
+        inspection_code = str(matching.get("safe_code", ""))
+        operator_terminated_zero_work = (
+            inspection_code == "UNKNOWN_EXECUTOR_FAILURE"
+            and str(matching.get("last_safe_error", "")) == "Codex exited with code -15."
+        )
+        if inspection_code != "CODEX_REJECTION_AMBIGUOUS" and not operator_terminated_zero_work:
+            raise ValueError("Inspection is not an allowlisted zero-work executor rejection")
+        if str(matching.get("summary", "")).strip():
+            raise ValueError("Inspection contains completion output and cannot be replayed")
+        attempts = matching.get("executor_attempts", [])
+        if not isinstance(attempts, list) or not attempts:
+            raise ValueError("Inspection has no typed executor observation")
+        if any(
+            not isinstance(item, dict)
+            or bool(item.get("thread_id"))
+            or bool(item.get("terminal_status"))
+            or int(item.get("input_tokens", 0) or 0) != 0
+            or int(item.get("output_tokens", 0) or 0) != 0
+            or bool(item.get("substantive_work_began"))
+            or bool(item.get("safe_error"))
+            or bool(item.get("error_category"))
+            or bool(item.get("safe_code"))
+            for item in attempts
+        ):
+            raise ValueError("Inspection contains substantive or non-empty executor evidence")
+        log_root = _implementation_log_dir(project_name).resolve()
+        for field in ("output_path", "log_path"):
+            candidate = Path(str(matching.get(field, ""))).resolve()
+            if not candidate.is_relative_to(log_root) or not candidate.is_file() or candidate.stat().st_size:
+                raise ValueError("Managed output is missing, non-empty, or outside the project runtime")
+        if not _resume_state_is_safe(matching):
+            raise ValueError("Canonical requirement or task state changed since the inspected attempt")
+
+        retry_count = int(matching.get("pre_execution_retry_count", 0) or 0)
+        if retry_count >= MAX_PRE_EXECUTION_RETRIES:
+            raise ValueError("Pre-execution retry limit reached")
+        if availability is None:
+            observed_at = datetime.now(timezone.utc).isoformat()
+            retry = RetryDecision(
+                retry_after=observed_at,
+                strategy="authorized_host_recheck",
+                blocking_window_ids=(),
+            )
+            availability_snapshot: dict[str, object] = {}
+            reset_credit_available = False
+            app_server_status = "unknown"
+        else:
+            retry = (
+                select_pre_execution_retry_decision(availability, retry_count=retry_count)
+                if availability.available
+                else select_retry_decision(availability, attempt_count=retry_count)
+            )
+            observed_at = availability.observed_at
+            availability_snapshot = availability.to_dict()
+            reset_credit_available = availability.reset_credit_available
+            app_server_status = "healthy"
+        matching.update(
+            {
+                "status": WAITING_FOR_EXECUTOR,
+                "wait_reason": "A Product Director-authorized zero-work inspection is ready for bounded retry.",
+                "wait_reason_code": PRE_EXECUTION_RETRYABLE,
+                "retry_after": retry.retry_after,
+                "retry_strategy": retry.strategy,
+                "availability": availability_snapshot,
+                "observed_at": observed_at,
+                "blocking_window_ids": list(retry.blocking_window_ids),
+                "reset_credit_available": reset_credit_available,
+                "app_server_status": app_server_status,
+                "pre_execution_retry_count": retry_count + 1,
+                "safe_category": "pre_execution_startup_failure",
+                "safe_code": PRE_EXECUTION_RETRYABLE,
+                "evidence_source": "product_director_authorized_zero_work_recovery",
+                "gate_outcome": "bounded_retry",
+                "last_safe_error": "Verified zero-work executor rejection authorized for bounded retry.",
+                "worker_pid": None,
+                "finished_at": "",
+                "error": "",
+            }
+        )
+        matching["events"] = next_event(
+            matching.get("events", []),
+            "zero_work_inspection_recovered",
+            authorization_event_id=authorization_event_id,
+            retry_after=retry.retry_after,
+            retry_strategy=retry.strategy,
+        )
+        _save_implementation_runs(raw_runs, project_name)
+        recovered = _implementation_run_from_dict(matching)
+
+    append_history(
+        project_name,
+        {
+            "event_id": str(uuid4()),
+            "event_type": "managed_zero_work_inspection_recovered",
+            "actor": "deterministic-controller",
+            "run_id": run_id,
+            "requirement_id": recovered.requirement_id,
+            "authorization_event_id": authorization_event_id,
+            "retry_number": recovered.pre_execution_retry_count,
+            "idempotency_key": (
+                f"managed-zero-work-recovery:{run_id}:{authorization_event_id}:"
+                f"{recovered.pre_execution_retry_count}"
+            ),
+        },
+    )
+    return recovered
+
+
+def reconcile_unsupported_model_inspection(
+    run_id: str,
+    *,
+    replacement_run_id: str,
+    authorization_proposal_id: str,
+    authorization_proposal_revision: int,
+) -> ImplementationRun:
+    """Terminally preserve one exact zero-token ChatGPT model incompatibility.
+
+    This is not a replay primitive. It requires an already-approved exact
+    amendment, an immutable failed queue outcome, an active replacement claim
+    containing Task 466, and the legacy parser's exact zero-token diagnostic
+    shape before moving only the inspected continuity record to FAILED.
+    """
+    project_name = _implementation_project_for_run(run_id)
+    if not project_name:
+        raise ValueError(f"Implementation run not found: {run_id}")
+    now = datetime.now(timezone.utc).isoformat()
+    event_key = (
+        f"unsupported-model-inspection-reconciled:{run_id}:"
+        f"{replacement_run_id}:{authorization_proposal_id}:{authorization_proposal_revision}"
+    )
+    with project_lock(project_name):
+        proposals = load_json(control_data_dir(project_name) / "pm_proposals.json", [])
+        authorization = next(
+            (
+                item for item in proposals
+                if isinstance(item, dict)
+                and item.get("proposal_id") == authorization_proposal_id
+                and int(item.get("proposal_revision", 0) or 0) == authorization_proposal_revision
+                and str(item.get("status", "")).upper() == "APPROVED"
+            ),
+            None,
+        )
+        if authorization is None:
+            raise ValueError("Exact approved unsupported-model recovery authorization is required")
+        proposal = authorization.get("proposal", {})
+        changes = proposal.get("requirement_changes", []) if isinstance(proposal, dict) else []
+        if not any(
+            isinstance(item, dict)
+            and item.get("requirement_id") == "R129"
+            and "account/model incompatibility" in str(item.get("description", ""))
+            for item in changes
+        ):
+            raise ValueError("Authorization does not cover the unsupported-model recovery")
+
+        raw_runs = _load_implementation_runs(project_name)
+        matching = next((item for item in raw_runs if item.get("run_id") == run_id), None)
+        if matching is None:
+            raise ValueError(f"Implementation run not found: {run_id}")
+        already_reconciled = any(
+            isinstance(item, dict)
+            and item.get("event") == "unsupported_model_inspection_reconciled"
+            and item.get("idempotency_key") == event_key
+            for item in matching.get("events", [])
+        )
+        if already_reconciled and str(matching.get("status", "")).upper() == "FAILED":
+            return _implementation_run_from_dict(matching)
+        if str(matching.get("status", "")).upper() != NEEDS_INSPECTION:
+            raise ValueError("Only a NEEDS_INSPECTION run can use unsupported-model reconciliation")
+        if matching.get("worker_pid") is not None:
+            raise ValueError("Inspected run still has a live worker identity")
+        if str(matching.get("summary", "")).strip():
+            raise ValueError("Inspected run contains completion output")
+        if str(matching.get("executor_policy_version", "")) != "r125-zero-work-retry-v1":
+            raise ValueError("Inspected run does not use the allowlisted legacy parser policy")
+        attempts = matching.get("executor_attempts", [])
+        if not isinstance(attempts, list) or len(attempts) != 1 or not isinstance(attempts[0], dict):
+            raise ValueError("Inspected run does not contain one typed executor attempt")
+        attempt = attempts[0]
+        if (
+            not str(attempt.get("thread_id", ""))
+            or str(attempt.get("terminal_status", "")).upper() != "FAILED"
+            or int(attempt.get("input_tokens", 0) or 0) != 0
+            or int(attempt.get("output_tokens", 0) or 0) != 0
+            or not unsupported_chatgpt_model_name(str(attempt.get("safe_error", "")))
+        ):
+            raise ValueError("Inspected attempt is not the exact zero-token model incompatibility")
+        log_root = _implementation_log_dir(project_name).resolve()
+        for field in ("output_path", "log_path"):
+            candidate = Path(str(matching.get(field, ""))).resolve()
+            if not candidate.is_relative_to(log_root) or not candidate.is_file() or candidate.stat().st_size:
+                raise ValueError("Managed output is missing, non-empty, or outside the project runtime")
+
+        requests = load_json(control_data_dir(project_name) / "codex_work_requests.json", [])
+        request = next(
+            (
+                item for item in requests
+                if isinstance(item, dict)
+                and item.get("request_id") == matching.get("queue_request_id")
+            ),
+            None,
+        )
+        if (
+            request is None
+            or str(request.get("status", "")).upper() != "FAILED"
+            or request.get("requirement_id") != matching.get("requirement_id")
+        ):
+            raise ValueError("The exact queue request does not have an immutable failed outcome")
+        first_terminal = next(
+            (
+                item for item in read_history(project_name, limit=1_000_000)
+                if item.get("event_type") == "codex_work_resolved"
+                and item.get("request_id") == request.get("request_id")
+            ),
+            None,
+        )
+        if first_terminal is None or str(first_terminal.get("status", "")).upper() != "FAILED":
+            raise ValueError("The queue request's first terminal outcome is not FAILED")
+
+        replacements = load_json(control_data_dir(project_name) / "interactive_runs.json", [])
+        replacement = next(
+            (
+                item for item in replacements
+                if isinstance(item, dict) and item.get("run_id") == replacement_run_id
+            ),
+            None,
+        )
+        if (
+            replacement is None
+            or str(replacement.get("status", "")).upper() != "CLAIMED"
+            or replacement.get("requirement_id") != matching.get("requirement_id")
+            or replacement.get("executor") == "managed_codex_exec"
+        ):
+            raise ValueError("Fresh replacement authority is missing or mismatched")
+        replacement_tasks = replacement.get("tasks", [])
+        if not any(
+            isinstance(item, dict)
+            and int(item.get("number", 0) or 0) == 466
+            and item.get("status") == "TODO"
+            for item in replacement_tasks
+        ):
+            raise ValueError("Fresh replacement authority does not include Task 466")
+        current_requirement = next(
+            (
+                item for item in load_requirement_document(project_name).all_requirements
+                if item.id == matching.get("requirement_id")
+            ),
+            None,
+        )
+        if current_requirement is None or dict(replacement.get("requirement", {})) != asdict(current_requirement):
+            raise ValueError("Canonical requirement changed after replacement authority was issued")
+
+        terminal_summary = (
+            "Managed Codex launch failed before implementation output because the configured "
+            "model was unsupported by the active ChatGPT account."
+        )
+        matching.update(
+            {
+                "status": "FAILED",
+                "summary": terminal_summary,
+                "error": terminal_summary,
+                "finished_at": now,
+                "heartbeat_at": now,
+                "worker_pid": None,
+                "safe_category": "configuration_failure",
+                "safe_code": "UNSUPPORTED_CHATGPT_MODEL",
+                "evidence_source": "approved_exact_model_compatibility_reconciliation",
+                "gate_outcome": "terminal_reconciled",
+                "last_safe_error": terminal_summary,
+            }
+        )
+        matching["events"] = next_event(
+            matching.get("events", []),
+            "unsupported_model_inspection_reconciled",
+            replacement_run_id=replacement_run_id,
+            authorization_proposal_id=authorization_proposal_id,
+            authorization_proposal_revision=authorization_proposal_revision,
+            first_terminal_event_id=str(first_terminal.get("event_id", "")),
+            idempotency_key=event_key,
+        )
+        _save_implementation_runs(raw_runs, project_name)
+        reconciled = _implementation_run_from_dict(matching)
+
+    append_history(
+        project_name,
+        {
+            "event_id": str(uuid4()),
+            "event_type": "unsupported_model_inspection_reconciled",
+            "actor": "deterministic-controller",
+            "run_id": run_id,
+            "replacement_run_id": replacement_run_id,
+            "requirement_id": reconciled.requirement_id,
+            "authorization_proposal_id": authorization_proposal_id,
+            "authorization_proposal_revision": authorization_proposal_revision,
+            "first_terminal_event_id": str(first_terminal.get("event_id", "")),
+            "idempotency_key": event_key,
+        },
+    )
+    return reconciled
+
+
 def claim_waiting_implementation_resume(run_id: str) -> ImplementationRun | None:
     """Atomically claim one waiting run for a fresh worker attempt."""
     now = datetime.now(timezone.utc).isoformat()
@@ -13405,18 +14130,160 @@ def claim_waiting_implementation_resume(run_id: str) -> ImplementationRun | None
                 ),
             }
         )
+        if matching.get("startup_evidence"):
+            previous_startup = dict(matching["startup_evidence"])
+            matching["startup_evidence"] = {
+                "contract_version": previous_startup.get("contract_version", ""),
+                "stage": "scheduled", "attempt_id": attempt_id,
+                "retry_count": int(previous_startup.get("retry_count", 0)),
+                "retry_source_sha256": previous_startup.get("retry_source_sha256", ""),
+            }
+            matching.update(safe_code="", safe_category="", evidence_source="", gate_outcome="")
         matching["events"] = next_event(matching.get("events", []), "executor_resume_claimed", attempt_id=attempt_id)
         _save_implementation_runs(raw_runs, project_name)
         return _implementation_run_from_dict(matching)
 
 
+def record_worker_startup_failure(
+    run_id: str, attempt_id: str, *, stage: str, code: str, source_sha256: str,
+    worker_pid: int | None = None,
+) -> ImplementationRun:
+    """Retain safe causal evidence without depending on the failed updater call."""
+    from worker_contract import CONTRACT_VERSION
+
+    messages = {
+        "WORKER_SOURCE_INCOMPATIBLE": "Worker sources changed; validate compatibility and reload the supervisor.",
+        "WORKER_UPDATE_CONTRACT_INCOMPATIBLE": "Worker update contract is incompatible; repair and validate the contract.",
+        "WORKER_STARTUP_TRANSIENT": "Worker startup encountered an infrastructure error; one bounded recovery may be eligible.",
+        "WORKER_STARTUP_UNKNOWN": "Worker startup failed for an unclassified reason; inspection is required.",
+    }
+    stages = {"source_check", "binding", "availability", "model_metadata", "authority",
+              "claim", "running_state", "output_setup", "prompt_setup", "dispatch"}
+    if code not in messages or stage not in stages:
+        raise ValueError("Unknown startup failure contract")
+    # Parent environment and partial startup state are untrusted diagnostic inputs.
+    source_sha256 = source_sha256 if re.fullmatch(r"[a-f0-9]{64}", source_sha256 or "") else ""
+    project_name = _implementation_project_for_run(run_id)
+    with project_lock(project_name or "os-control-panel"):
+        values = _load_implementation_runs(project_name)
+        raw = next(item for item in values if item.get("run_id") == run_id)
+        if (raw.get("attempt_id") != attempt_id or raw.get("status") not in {"QUEUED", "RUNNING"}
+                or raw.get("worker_pid") not in {None, worker_pid}):
+            raise RuntimeError("Startup failure belongs to a stale or differently owned attempt")
+        attempts = raw.get("executor_attempts", [])
+        substantive = stage == "dispatch" or any(item.get("substantive_work_began") for item in attempts)
+        previous = dict(raw.get("startup_evidence") or {})
+        evidence = {
+            "contract_version": CONTRACT_VERSION, "stage": stage, "code": code,
+            "attempt_id": attempt_id, "source_sha256": source_sha256,
+            "retry_count": int(previous.get("retry_count", 0)),
+            "retry_source_sha256": str(previous.get("retry_source_sha256", "")),
+        }
+        raw.update(
+            status=NEEDS_INSPECTION if substantive else WORKER_INFRASTRUCTURE_FAILURE,
+            startup_evidence=evidence, error="", finished_at="",
+            last_safe_error=messages[code], safe_category="worker_startup_failure",
+            safe_code=code, evidence_source="managed_worker_startup_v1",
+            gate_outcome="inspection_required" if substantive else "startup_recovery_review_required",
+        )
+        if evidence["retry_count"] >= 1:
+            raw["gate_outcome"] = "startup_retry_exhausted"
+            raw["last_safe_error"] += " Bounded startup retry is exhausted; inspection is required."
+        raw["events"] = next_event(raw.get("events", []), "worker_startup_failed", **evidence)
+        _save_implementation_runs(values, project_name)
+        return _implementation_run_from_dict(raw)
+
+
+def recover_compatible_worker_startup(run_id: str) -> ImplementationRun | None:
+    """CAS-materialize one safe retry into the existing waiting/resume path."""
+    from worker_contract import CONTRACT_VERSION, check_contract, verify_source
+
+    verify_source(_WORKER_SOURCE_SHA256)
+    check_contract()
+    project_name = _implementation_project_for_run(run_id)
+    with project_lock(project_name or "os-control-panel"):
+        values = _load_implementation_runs(project_name)
+        raw = next((item for item in values if item.get("run_id") == run_id), None)
+        if raw is None or raw.get("status") != WORKER_INFRASTRUCTURE_FAILURE:
+            return None
+        evidence = dict(raw.get("startup_evidence") or {})
+        if (evidence.get("contract_version") != CONTRACT_VERSION
+                or evidence.get("attempt_id") != raw.get("attempt_id")
+                or evidence.get("code") != raw.get("safe_code")
+                or evidence.get("stage") == "dispatch"
+                or int(evidence.get("retry_count", 0)) >= 1
+                or raw.get("safe_code") not in {
+                    "WORKER_SOURCE_INCOMPATIBLE", "WORKER_UPDATE_CONTRACT_INCOMPATIBLE", "WORKER_STARTUP_TRANSIENT"}
+                or not any(event.get("event") == "worker_startup_failed"
+                           and event.get("attempt_id") == raw.get("attempt_id")
+                           and all(event.get(key) == evidence.get(key) for key in
+                                   ("source_sha256", "code", "stage", "contract_version"))
+                           for event in raw.get("events", []))):
+            return None
+        if (not evidence.get("source_sha256") or _worker_process_alive(raw.get("worker_pid"))
+                or any(item.get("substantive_work_began") for item in raw.get("executor_attempts", []))
+                or any(event.get("event") == "worker_dispatch_started" and event.get("attempt_id") == raw.get("attempt_id")
+                       for event in raw.get("events", []))
+                or (Path(str(raw.get("output_path", ""))).is_file()
+                    and Path(str(raw["output_path"])).stat().st_size > 0)):
+            return None
+        if raw.get("safe_code") != "WORKER_STARTUP_TRANSIENT" and evidence["source_sha256"] == _WORKER_SOURCE_SHA256:
+            return None
+        queue = load_json(control_data_dir(str(raw["project_name"])) / "codex_work_requests.json", [])
+        origin = [item for item in queue if item.get("request_id") == raw.get("queue_request_id")]
+        if (len(origin) != 1 or origin[0].get("requirement_id") != raw.get("requirement_id")
+                or origin[0].get("status") not in {"READY_FOR_CODEX", "CLAIMED_BY_CODEX"}
+                or not _resume_state_is_safe(raw)):
+            return None
+        root = _project_path(str(raw["project_name"])) / "product"
+        if (not raw.get("source_requirements_sha256") or not raw.get("source_tasks_sha256")
+                or _sha256_path(root / "requirements.md") != raw["source_requirements_sha256"]
+                or _sha256_path(root / "tasks.md") != raw["source_tasks_sha256"]
+                or any(event.get("event_type") == "codex_work_resolved"
+                       and event.get("request_id") == raw.get("queue_request_id")
+                       for event in read_history(str(raw["project_name"]), limit=1_000_000))
+                or any(other.get("run_id") != run_id and other.get("status") in IMPLEMENTATION_ACTIVE_STATES
+                       for other in values)):
+            return None
+        # Never convert a run with outstanding or ambiguous implementation authority.
+        controller_runs = load_json(control_data_dir(str(raw["project_name"])) / "interactive_runs.json", [])
+        if raw.get("controller_run_id"):
+            controllers = [item for item in controller_runs if item.get("run_id") == raw["controller_run_id"]]
+            if len(controllers) != 1 or controllers[0].get("status") != "SUSPENDED":
+                return None
+        if any(item.get("status") == "CLAIMED" for item in controller_runs):
+            return None
+        evidence.update(retry_count=1, retry_source_sha256=_WORKER_SOURCE_SHA256)
+        now = datetime.now(timezone.utc)
+        raw.update(status=WAITING_FOR_EXECUTOR, startup_evidence=evidence,
+                   retry_after=(now + timedelta(seconds=60 if raw.get("safe_code") == "WORKER_STARTUP_TRANSIENT" else 0)).isoformat(),
+                   wait_reason="Startup compatibility validated; bounded retry scheduled.",
+                   wait_reason_code="WORKER_STARTUP_RECOVERY", retry_strategy="startup_compatible_source_once",
+                   gate_outcome="startup_retry_scheduled", worker_pid=None)
+        raw["events"] = next_event(raw.get("events", []), "worker_startup_retry_scheduled", **evidence)
+        _save_implementation_runs(values, project_name)
+        return _implementation_run_from_dict(raw)
+
+
 def _spawn_implementation_worker(run: ImplementationRun) -> ImplementationRun:
     if not run.attempt_id:
         raise ValueError("Managed worker spawn requires an attempt identity")
-    command = _implementation_command(run.run_id, run.project_name, run.requirement_id, run.attempt_id)
-    log_path = Path(run.log_path)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    from worker_contract import WorkerContractError, check_contract, verify_source
     try:
+        verify_source(_WORKER_SOURCE_SHA256)
+        check_contract()
+    except Exception as exc:
+        return record_worker_startup_failure(
+            run.run_id, run.attempt_id, stage="source_check",
+            code=("WORKER_SOURCE_INCOMPATIBLE" if isinstance(exc, WorkerContractError) and "source" in str(exc).lower()
+                  else "WORKER_UPDATE_CONTRACT_INCOMPATIBLE" if isinstance(exc, WorkerContractError)
+                  else "WORKER_STARTUP_TRANSIENT" if isinstance(exc, OSError) else "WORKER_STARTUP_UNKNOWN"),
+            source_sha256=_WORKER_SOURCE_SHA256,
+        )
+    try:
+        command = _implementation_command(run.run_id, run.project_name, run.requirement_id, run.attempt_id)
+        log_path = Path(run.log_path)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("ab") as log_handle:
             try:
                 log_path.chmod(0o600)
@@ -13435,6 +14302,7 @@ def _spawn_implementation_worker(run: ImplementationRun) -> ImplementationRun:
             minimal_env["PYTHONPATH"] = os.pathsep.join(
                 (str(_project_path("os-control-panel") / "src"), str(REPO_ROOT))
             )
+            minimal_env["AI_BUILDER_OS_WORKER_SOURCE_SHA256"] = _WORKER_SOURCE_SHA256
             process = subprocess.Popen(
                 command,
                 cwd=_project_path(run.project_name),
@@ -13444,16 +14312,10 @@ def _spawn_implementation_worker(run: ImplementationRun) -> ImplementationRun:
                 env=minimal_env,
             )
     except Exception as exc:
-        return update_implementation_run(
-            run.run_id,
-            status="FAILED",
-            error=safe_error(str(exc)),
-            last_safe_error=safe_error(str(exc)),
-            finished_at=datetime.now(timezone.utc).isoformat(),
-            event=("worker_spawn_failed", {}),
-            expected_attempt_id=run.attempt_id,
-            expected_statuses=("QUEUED",),
-            expected_launch_states=("LAUNCHING",),
+        return record_worker_startup_failure(
+            run.run_id, run.attempt_id, stage="binding",
+            code="WORKER_STARTUP_TRANSIENT" if isinstance(exc, OSError) else "WORKER_STARTUP_UNKNOWN",
+            source_sha256=_WORKER_SOURCE_SHA256,
         )
     try:
         return record_implementation_worker_spawn(run.run_id, run.attempt_id, process.pid)
@@ -13576,10 +14438,69 @@ def retry_waiting_implementation(run_id: str, *, force: bool = False) -> Impleme
             reason="Codex usage is temporarily unavailable.",
             availability=availability,
         )
+    # A manual check may refresh supported availability early, but it may not
+    # turn into an early launch. This keeps retries bounded and makes the UI's
+    # "check now" action truthful rather than a hidden force-resume control.
+    if run.retry_after and not eligibility_due(run.retry_after):
+        return update_implementation_run(
+            run_id,
+            availability=availability.to_dict(),
+            observed_at=availability.observed_at,
+            app_server_status="healthy",
+            last_safe_error="Codex is available, but the scheduled retry window has not arrived.",
+            gate_outcome="RETRY_NOT_DUE",
+            event=("retry_not_due", {"manual_check": bool(force)}),
+            expected_statuses=(WAITING_FOR_EXECUTOR,),
+        )
     claimed = claim_waiting_implementation_resume(run_id)
     if claimed is None:
         return next(item for item in list_implementation_runs() if item.run_id == run_id)
     return launch_scheduled_implementation(claimed.run_id)
+
+
+def refresh_waiting_implementation_availability(run_id: str) -> ImplementationRun:
+    """Refresh supported executor availability without claiming or launching work."""
+    run = next((item for item in list_implementation_runs() if item.run_id == run_id), None)
+    if run is None:
+        raise ValueError(f"Implementation run not found: {run_id}")
+    if run.status != WAITING_FOR_EXECUTOR:
+        return run
+    try:
+        availability = CodexAppServerClient().availability()
+    except (CodexAppServerError, FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
+        observed_at = datetime.now(timezone.utc).isoformat()
+        return update_implementation_run(
+            run_id,
+            availability={},
+            observed_at=observed_at,
+            app_server_status="unavailable",
+            last_safe_error=safe_error(str(exc)) or "Codex App Server availability could not be confirmed.",
+            safe_category="executor_unavailable",
+            safe_code=CODEX_APP_SERVER_UNAVAILABLE,
+            evidence_source="app_server_availability",
+            gate_outcome="REFRESH_NO_LAUNCH_APP_SERVER_UNAVAILABLE",
+            event=("availability_refreshed_no_launch", {"availability": "app_server_unavailable"}),
+            expected_statuses=(WAITING_FOR_EXECUTOR,),
+        )
+
+    available = bool(availability.available)
+    return update_implementation_run(
+        run_id,
+        availability=availability.to_dict(),
+        observed_at=availability.observed_at,
+        app_server_status="healthy",
+        last_safe_error=(
+            "Codex is available. Refresh never launches work; the scheduled controller retry remains authoritative."
+            if available
+            else "Codex remains temporarily unavailable. No work was launched."
+        ),
+        safe_category="executor_available" if available else "executor_unavailable",
+        safe_code="CODEX_AVAILABLE" if available else (run.wait_reason_code or CODEX_USAGE_LIMIT),
+        evidence_source="app_server_availability",
+        gate_outcome="REFRESH_NO_LAUNCH_AVAILABLE" if available else "REFRESH_NO_LAUNCH_UNAVAILABLE",
+        event=("availability_refreshed_no_launch", {"availability": "available" if available else "unavailable"}),
+        expected_statuses=(WAITING_FOR_EXECUTOR,),
+    )
 
 
 def register_controller_implementation_run(
@@ -13588,7 +14509,16 @@ def register_controller_implementation_run(
     *,
     queue_request_id: str = "",
     authorization_id: str = "",
+    controller_run_id: str = "",
+    authorization_claimed_at: str = "",
+    authorization_expires_at: str = "",
+    authorization_mode: str = "",
     initial_attempt: bool = False,
+    initial_wait_reason: str = "",
+    initial_wait_reason_code: str = "",
+    initial_inspection_reason: str = "",
+    initial_availability: CodexAvailability | None = None,
+    initial_app_server_status: str = "unknown",
     run_id: str = "",
     attempt_id: str = "",
     _lock_held: bool = False,
@@ -13603,6 +14533,12 @@ def register_controller_implementation_run(
     assigned_attempt_id = attempt_id.strip() or (str(uuid4()) if initial_attempt else "")
     if assigned_attempt_id and not initial_attempt:
         raise ValueError("An explicit attempt identity requires an initial managed attempt")
+    if initial_attempt and initial_wait_reason:
+        raise ValueError("A waiting handoff cannot also schedule an initial attempt")
+    if initial_inspection_reason and (initial_attempt or initial_wait_reason):
+        raise ValueError("An inspection handoff cannot also wait or schedule an attempt")
+    if initial_availability is not None and initial_availability.available:
+        raise ValueError("A waiting handoff requires unavailable executor evidence")
     log_dir = _implementation_log_dir(project_name)
     output_path = log_dir / f"{assigned_run_id}-last-message.txt"
     log_path = log_dir / f"{assigned_run_id}.log"
@@ -13612,12 +14548,79 @@ def register_controller_implementation_run(
     if authorization_id:
         lineage["authorization_id"] = authorization_id
         lineage["authorization_mode"] = "sealed_controller_handoff"
+    if controller_run_id:
+        lineage["controller_run_id"] = controller_run_id
+    if authorization_claimed_at:
+        lineage["authorization_claimed_at"] = authorization_claimed_at
+    if authorization_expires_at:
+        lineage["authorization_expires_at"] = authorization_expires_at
+    if authorization_mode:
+        lineage["authorization_mode"] = authorization_mode
+    retry_after = ""
+    retry_strategy = ""
+    blocking_window_ids: list[str] = []
+    availability_snapshot: dict[str, object] = {}
+    availability_observed_at = ""
+    reset_credit_available = False
+    if initial_wait_reason:
+        if initial_availability is None:
+            retry = RetryDecision(
+                retry_after=(datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
+                strategy="app_server_backoff",
+                blocking_window_ids=(),
+            )
+            availability_observed_at = created_at
+        else:
+            retry = select_retry_decision(initial_availability)
+            availability_snapshot = initial_availability.to_dict()
+            availability_observed_at = initial_availability.observed_at
+            reset_credit_available = initial_availability.reset_credit_available
+        if retry.strategy in {"bounded_backoff", "app_server_backoff"}:
+            jitter_seconds = int(
+                hashlib.sha256(f"{assigned_run_id}:0".encode()).hexdigest()[:4], 16
+            ) % 61
+            retry = RetryDecision(
+                retry_after=(datetime.fromisoformat(retry.retry_after) + timedelta(seconds=jitter_seconds)).isoformat(),
+                strategy=f"{retry.strategy}_with_jitter",
+                blocking_window_ids=retry.blocking_window_ids,
+            )
+        retry_after = retry.retry_after
+        retry_strategy = retry.strategy
+        blocking_window_ids = list(retry.blocking_window_ids)
+    initial_events = next_event([], "implementation_queued")
+    if initial_attempt:
+        initial_events = next_event(
+            initial_events, "initial_attempt_scheduled", attempt_id=assigned_attempt_id
+        )
+    elif initial_wait_reason:
+        initial_events = next_event(
+            initial_events,
+            "expired_interactive_handoff_waiting",
+            controller_run_id=controller_run_id,
+        )
+        initial_events = next_event(
+            initial_events,
+            "executor_wait_started",
+            reason=initial_wait_reason,
+            retry_after=retry_after,
+            retry_strategy=retry_strategy,
+        )
+    elif initial_inspection_reason:
+        initial_events = next_event(
+            initial_events,
+            "execution_needs_inspection",
+            category="expired_interactive_ambiguity",
+        )
     raw_run = {
         "run_id": assigned_run_id,
         "project_name": project_name,
         "requirement_id": record.id,
         "requirement_title": record.title,
-        "status": "QUEUED",
+        "status": (
+            NEEDS_INSPECTION
+            if initial_inspection_reason
+            else WAITING_FOR_EXECUTOR if initial_wait_reason else "QUEUED"
+        ),
         "summary": "",
         "error": "",
         "created_at": created_at,
@@ -13627,30 +14630,31 @@ def register_controller_implementation_run(
         "log_path": str(log_path),
         "worker_pid": None,
         "executor": CODEX_EXECUTOR,
-        "wait_reason": "",
-        "wait_reason_code": "",
-        "retry_after": "",
-        "retry_strategy": "",
-        "availability": {},
-        "observed_at": "",
+        "wait_reason": initial_wait_reason,
+        "wait_reason_code": initial_wait_reason_code,
+        "retry_after": retry_after,
+        "retry_strategy": retry_strategy,
+        "availability": availability_snapshot,
+        "observed_at": availability_observed_at,
         "attempt_count": 0,
         "retry_check_count": 0,
+        "pre_execution_retry_count": 0,
         "last_attempt_at": "",
         "last_exit_code": None,
-        "last_safe_error": "",
+        "last_safe_error": initial_inspection_reason,
         "attempt_id": assigned_attempt_id,
         "attempt_version": 1 if assigned_attempt_id else 0,
         "attempt_started_at": created_at if assigned_attempt_id else "",
         "heartbeat_at": created_at if assigned_attempt_id else "",
         "launch_state": "SCHEDULED" if assigned_attempt_id else "",
-        "blocking_window_ids": [],
-        "reset_credit_available": False,
-        "app_server_status": "unknown",
-        "events": next_event(
-            next_event([], "implementation_queued"),
-            "initial_attempt_scheduled",
-            attempt_id=assigned_attempt_id,
-        ) if assigned_attempt_id else next_event([], "implementation_queued"),
+        "blocking_window_ids": blocking_window_ids,
+        "reset_credit_available": reset_credit_available,
+        "app_server_status": initial_app_server_status,
+        "safe_category": "expired_interactive_ambiguity" if initial_inspection_reason else "",
+        "safe_code": "EXECUTOR_AVAILABLE_AFTER_LEASE_EXPIRY" if initial_inspection_reason else "",
+        "evidence_source": "app_server_availability" if initial_inspection_reason else "",
+        "gate_outcome": "inspection_required" if initial_inspection_reason else "",
+        "events": initial_events,
         **lineage,
     }
 
@@ -13834,7 +14838,7 @@ def summarize_projects() -> list[ProjectSummary]:
                 status=task["status"],
             )
             for task in tasks
-            if task["status"] not in {"DONE", "RETIRED"}
+            if task["status"].strip().upper() not in TERMINAL_TASK_STATUSES
         )
 
         summaries.append(
@@ -13910,6 +14914,7 @@ def operations_dashboard_snapshot(
                 active_runs=sum(1 for run in implementation_runs if run.status in IMPLEMENTATION_ACTIVE_STATES),
                 failed_runs=sum(1 for run in implementation_runs if run.status == "FAILED"),
                 quality_status=latest_review.status if latest_review is not None else "NOT RUN",
+                quality_review_id=latest_review.review_id if latest_review is not None else "",
             )
         )
         for event in workflow_timeline_events(project.name, limit=24):

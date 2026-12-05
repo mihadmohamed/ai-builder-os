@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>R129 Local intelligence mockup</title>
+  <link rel="stylesheet" href="prototype.css" />
+</head>
+<body>
+  <div class="desktop-concept">
+    <header class="global-header">
+      <strong class="brand">AI Builder OS</strong>
+      <nav aria-label="Workspace"><a>Workspace</a><a>Open project</a><a class="inbox">Inbox<i></i></a><a>New project</a></nav>
+      <label class="search">⌕ <span>Search projects, files, or agents...</span></label>
+      <span class="avatar">JD</span><span class="user">John Doe</span><span>⌄</span>
+    </header>
+    <header class="project-header">
+      <strong>AI Builder OS <span>⌄</span></strong>
+      <nav aria-label="Project"><a>Agents</a><a>Requirements</a><a>Delivery</a><a>Quality</a><a>Deploy</a><a class="selected">Operations</a></nav>
+    </header>
+    <main>
+      <div class="breadcrumbs">Operations <span>›</span> Local intelligence</div>
+      <section class="page-heading">
+        <div><h1>Local intelligence</h1><p>Inspect local runtime profiles and the evidence that controls governed routing eligibility.</p></div>
+        <div class="read-only"><b>Controller-authoritative</b><span>Read-only projection</span></div>
+      </section>
+
+      <section class="filter-bar">
+        <label>Runtime <button>All runtimes <span>⌄</span></button></label>
+        <label>Capability <button>All capabilities <span>⌄</span></button></label>
+        <label>Eligibility <button>All states <span>⌄</span></button></label>
+        <label>Evidence <button>All evidence <span>⌄</span></button></label>
+        <button class="search-box">⌕&nbsp;&nbsp; Search profiles...</button>
+      </section>
+
+      <div class="primary-layout">
+        <section class="matrix panel">
+          <div class="panel-title"><div><h2>Capability matrix</h2><p>Observed on this machine · 11 Oct 2026, 11:08</p></div><span>4 profile boundaries</span></div>
+          <div class="matrix-head"><span>Profile</span><span>Runtime</span><span>Capabilities</span><span>Evidence</span><span>Resources</span><span>Drift</span><span>Eligibility</span></div>
+          <button class="matrix-row active">
+            <span><strong>qwen3.5:9b-q4_K_M</strong><small>Generation · code</small></span>
+            <span><strong>Ollama 0.34.0</strong><small>Detected · loopback</small></span>
+            <span class="chips"><i>Extract</i><i>Summarise</i><i>Explore</i><i>Review</i></span>
+            <span><b class="status amber">Insufficient</b><small>0 comparable runs</small></span>
+            <span><b class="status gray">Not measured</b><small>Admission capacity unknown</small></span>
+            <span><b class="status gray">Baseline</b><small>No prior fingerprint</small></span>
+            <span><b class="status amber">Not eligible</b><small>Governed fallback</small></span>
+          </button>
+          <button class="matrix-row">
+            <span><strong>Embedding profile</strong><small>Required capability boundary</small></span>
+            <span><strong>Not detected</strong><small>No compatible local runtime</small></span>
+            <span class="chips"><i>Embed</i></span>
+            <span><b class="status gray">Unavailable</b><small>No evaluation window</small></span>
+            <span><b class="status gray">Unavailable</b><small>Not observed</small></span>
+            <span><b class="status gray">Unavailable</b><small>No profile identity</small></span>
+            <span><b class="status gray">Unavailable</b><small>Governed fallback</small></span>
+          </button>
+          <button class="matrix-row">
+            <span><strong>Reranking profile</strong><small>Required capability boundary</small></span>
+            <span><strong>Not detected</strong><small>No compatible local runtime</small></span>
+            <span class="chips"><i>Rerank</i></span>
+            <span><b class="status gray">Unavailable</b><small>No evaluation window</small></span>
+            <span><b class="status gray">Unavailable</b><small>Not observed</small></span>
+            <span><b class="status gray">Unavailable</b><small>No profile identity</small></span>
+            <span><b class="status gray">Unavailable</b><small>Governed fallback</small></span>
+          </button>
+          <button class="matrix-row">
+            <span><strong>Alternate code profile</strong><small>Optional portfolio boundary</small></span>
+            <span><strong>Not detected</strong><small>No second installed model</small></span>
+            <span class="chips"><i>Edit</i><i>Debug</i></span>
+            <span><b class="status gray">Unavailable</b><small>No evaluation window</small></span>
+            <span><b class="status gray">Unavailable</b><small>Not observed</small></span>
+            <span><b class="status gray">Unavailable</b><small>No profile identity</small></span>
+            <span><b class="status gray">Unavailable</b><small>Governed fallback</small></span>
+          </button>
+          <footer>Installed profiles are discovered locally. No model download or licence action is available on this surface.</footer>
+        </section>
+
+        <aside class="detail panel">
+          <div class="panel-title"><div><span class="eyebrow">Profile detail</span><h2>qwen3.5:9b-q4_K_M</h2><p>Detected locally · not route-eligible</p></div><b class="status amber">Insufficient evidence</b></div>
+          <div class="tabs"><b>Overview</b><span>Capability evidence</span><span>Drift</span></div>
+          <section class="identity"><h3>Profile identity</h3><dl><div><dt>Provider / runtime</dt><dd>Ollama 0.34.0</dd></div><div><dt>Model / quantisation</dt><dd>qwen3.5:9b · q4_K_M</dd></div><div><dt>Local model ID</dt><dd>6488c96fa5fa…</dd></div><div><dt>Privacy boundary</dt><dd>Local loopback only</dd></div><div><dt>Host observation</dt><dd>Apple M4 · 16 GB · derived</dd></div></dl></section>
+          <div class="split">
+            <section><h3>Routing eligibility</h3><strong class="big-state amber-text">Not eligible</strong><p>Comparable successful-outcome evidence has not been collected. Technical availability alone cannot authorize routing.</p></section>
+            <section><h3>Current resources</h3><dl><div><dt>Runtime</dt><dd><b class="dot green-dot"></b> Available</dd></div><div><dt>Loaded</dt><dd>No</dd></div><div><dt>Memory pressure</dt><dd>Not measured</dd></div></dl></section>
+          </div>
+          <section class="evidence"><div><h3>Shadow evaluation</h3><span>0 comparable runs</span></div><div class="evidence-line"><span>Minimum successful outcomes</span><strong>0 / threshold pending</strong></div><div class="evidence-line"><span>Quality, guardrails and rework</span><strong>Unavailable</strong></div><div class="evidence-line"><span>Latency and memory</span><strong>Unavailable</strong></div></section>
+          <section class="fallback"><div class="fallback-icon">↪</div><div><h3>Governed fallback</h3><p>Use the existing R120 policy: deterministic work where eligible, otherwise the authorized Codex tier. Record <code>LOCAL_EVIDENCE_INSUFFICIENT</code>; never route back to local during the same attempt chain.</p></div></section>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <div class="exceptions-concept">
+    <header class="global-header"><strong class="brand">AI Builder OS</strong><nav><a>Workspace</a><a>Open project</a><a>Inbox</a><a>New project</a></nav><label class="search">⌕ <span>Search projects, files, or agents...</span></label><span class="avatar">JD</span></header>
+    <header class="project-header"><strong>AI Builder OS <span>⌄</span></strong><nav><a>Agents</a><a>Requirements</a><a>Delivery</a><a>Quality</a><a>Deploy</a><a class="selected">Operations</a></nav></header>
+    <main>
+      <div class="breadcrumbs">Operations <span>›</span> Local intelligence <span>›</span> Validation states</div>
+      <section class="page-heading"><div><h1>Local intelligence · validation states</h1><p>Deterministic fixtures for fail-closed routing, suspension and fallback behavior.</p></div><div class="fixture-label"><b>Mock states</b><span>Not live machine claims</span></div></section>
+      <section class="state-grid">
+        <article class="state-card danger-card"><header><div><span class="state-icon danger-bg">!</span><div><h2>Drift detected</h2><p>Profile fingerprint changed</p></div></div><b class="status red">Suspended</b></header><dl><div><dt>Previous profile</dt><dd>qwen3.5:9b · q4_K_M · 6488c96…</dd></div><div><dt>Observed profile</dt><dd>qwen3.5:9b · changed fingerprint</dd></div><div><dt>Eligibility impact</dt><dd>All capabilities suspended</dd></div><div><dt>Fallback reason</dt><dd><code>LOCAL_PROFILE_DRIFT</code></dd></div></dl><footer>New evidence window required. Historical evidence remains attributable but is not pooled.</footer></article>
+        <article class="state-card warning-card"><header><div><span class="state-icon amber-bg">↯</span><div><h2>Resource pressure</h2><p>Admission safety margin breached</p></div></div><b class="status amber">Temporarily unavailable</b></header><dl><div><dt>Host capacity</dt><dd>16 GB unified memory</dd></div><div><dt>Observed pressure</dt><dd>Above bounded admission ceiling</dd></div><div><dt>Eligibility impact</dt><dd>Current route bypassed</dd></div><div><dt>Fallback reason</dt><dd><code>LOCAL_RESOURCE_PRESSURE</code></dd></div></dl><footer>No model starts or loads. Machine observation remains derived, not canonical product truth.</footer></article>
+        <article class="state-card neutral-card"><header><div><span class="state-icon gray-bg">×</span><div><h2>Runtime unavailable</h2><p>Loopback health check failed</p></div></div><b class="status gray">Unavailable</b></header><dl><div><dt>Expected runtime</dt><dd>Ollama · 127.0.0.1 only</dd></div><div><dt>Observed state</dt><dd>No compatible response</dd></div><div><dt>Eligibility impact</dt><dd>Local tier unavailable</dd></div><div><dt>Fallback reason</dt><dd><code>LOCAL_RUNTIME_UNAVAILABLE</code></dd></div></dl><footer>No service is started, exposed or reconfigured from this read-only surface.</footer></article>
+        <article class="state-card warning-card"><header><div><span class="state-icon amber-bg">?</span><div><h2>Insufficient evidence</h2><p>Runtime detected; proof incomplete</p></div></div><b class="status amber">Not eligible</b></header><dl><div><dt>Comparable outcomes</dt><dd>0 successful · threshold pending</dd></div><div><dt>Missing evidence</dt><dd>Quality, guardrails, rework, memory</dd></div><div><dt>Eligibility impact</dt><dd>No production route</dd></div><div><dt>Fallback reason</dt><dd><code>LOCAL_EVIDENCE_INSUFFICIENT</code></dd></div></dl><footer>Nominal cost, model size and provider claims do not count as successful-outcome evidence.</footer></article>
+      </section>
+      <section class="attempt-rail panel"><div><h2>No-ping-pong attempt chain</h2><p>One controller-owned execution identity retains each typed decision.</p></div><ol><li class="done"><i>1</i><div><b>Deterministic tier checked</b><span>Capability not supported</span></div></li><li class="blocked"><i>2</i><div><b>Local tier bypassed</b><span>LOCAL_EVIDENCE_INSUFFICIENT</span></div></li><li class="active"><i>3</i><div><b>Governed Codex fallback</b><span>Authorized next tier</span></div></li><li><i>4</i><div><b>No return to local</b><span>Attempt history prevents oscillation</span></div></li></ol></section>
+    </main>
+  </div>
+
+  <div class="mobile-concept">
+    <div class="phone inventory-phone">
+      <div class="phone-bar"><span>9:41</span><span>● ● ◼</span></div>
+      <header><button>☰</button><strong>AI Builder OS</strong><span class="avatar">JD</span></header>
+      <div class="mobile-crumb">AI Builder OS <span>›</span> Operations</div>
+      <main>
+        <h1>Local intelligence</h1><p>Read-only capability and routing evidence.</p>
+        <div class="mobile-controller"><b>Controller-authoritative</b><span>Observed locally · 11:08</span></div>
+        <button class="mobile-filter">Filter · All states <span>⌄</span></button>
+        <h2>Capability matrix <span>4 boundaries</span></h2>
+        <a class="profile-item active" href="#profile-detail"><header><div><strong>qwen3.5:9b-q4_K_M</strong><small>Ollama 0.34.0 · Detected</small></div><b class="status amber">Not eligible</b></header><div class="mobile-chips"><i>Extract</i><i>Summarise</i><i>Explore</i><i>Review</i></div><dl><div><dt>Evidence</dt><dd>Insufficient · 0 runs</dd></div><div><dt>Admission</dt><dd>Not measured</dd></div><div><dt>Fallback</dt><dd>Governed policy</dd></div></dl><span class="chev">›</span></a>
+        <a class="profile-item" href="#unavailable-profile"><header><div><strong>Embedding profile</strong><small>No compatible local runtime</small></div><b class="status gray">Unavailable</b></header><dl><div><dt>Capability</dt><dd>Embed</dd></div><div><dt>Evidence</dt><dd>Unavailable</dd></div><div><dt>Fallback</dt><dd>Governed policy</dd></div></dl><span class="chev">›</span></a>
+        <a class="profile-item" href="#unavailable-profile"><header><div><strong>Reranking profile</strong><small>No compatible local runtime</small></div><b class="status gray">Unavailable</b></header><dl><div><dt>Capability</dt><dd>Rerank</dd></div><div><dt>Evidence</dt><dd>Unavailable</dd></div><div><dt>Fallback</dt><dd>Governed policy</dd></div></dl><span class="chev">›</span></a>
+        <aside class="mobile-note" id="unavailable-profile">Unavailable profiles open a read-only detail state in implementation. No downloads, loading, promotion or routing controls are exposed.</aside>
+      </main>
+    </div>
+
+    <div class="phone detail-phone" id="profile-detail">
+      <div class="phone-bar"><span>9:41</span><span>● ● ◼</span></div>
+      <header><button>‹</button><strong>Profile detail</strong><span class="avatar">JD</span></header>
+      <main>
+        <span class="eyebrow">LOCAL PROFILE</span><h1>qwen3.5:9b-q4_K_M</h1><p>Detected locally · not route-eligible</p>
+        <b class="status amber large">Insufficient evidence</b>
+        <section class="mobile-section"><h2>Routing eligibility</h2><strong class="big-state amber-text">Not eligible</strong><p>Technical availability alone cannot authorize routing. Comparable successful outcomes are missing.</p></section>
+        <section class="mobile-fallback"><b>↪ Governed fallback</b><p>Deterministic work where eligible; otherwise the authorized Codex tier.</p><code>LOCAL_EVIDENCE_INSUFFICIENT</code></section>
+        <section class="mobile-section"><h2>Profile identity</h2><dl><div><dt>Runtime</dt><dd>Ollama 0.34.0</dd></div><div><dt>Quantisation</dt><dd>q4_K_M</dd></div><div><dt>Model ID</dt><dd>6488c96fa5fa…</dd></div><div><dt>Privacy</dt><dd>Local loopback</dd></div><div><dt>Host</dt><dd>Apple M4 · 16 GB</dd></div></dl></section>
+        <section class="mobile-section"><h2>Shadow evaluation</h2><dl><div><dt>Comparable runs</dt><dd>0</dd></div><div><dt>Quality</dt><dd>Unavailable</dd></div><div><dt>Rework</dt><dd>Unavailable</dd></div><div><dt>Memory pressure</dt><dd>Not measured</dd></div></dl></section>
+        <section class="mobile-section states"><h2>Diagnostic states</h2><div><b class="status red">Suspended</b><span>Drift detected</span></div><div><b class="status amber">Unavailable</b><span>Resource pressure</span></div><div><b class="status gray">Unavailable</b><span>Runtime unavailable</span></div></section>
+      </main>
+    </div>
+  </div>
+  <script>
+    const view = new URLSearchParams(location.search).get("view");
+    if (view === "exceptions") document.body.classList.add("show-exceptions");
+    if (view === "mobile") document.body.classList.add("show-mobile");
+  </script>
+</body>
+</html>

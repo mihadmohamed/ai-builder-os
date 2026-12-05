@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>R130 Execution graphs mockup</title>
+  <link rel="stylesheet" href="../r129/prototype.css" />
+  <link rel="stylesheet" href="prototype.css" />
+</head>
+<body>
+  <div class="desktop-concept graph-overview">
+    <header class="global-header">
+      <strong class="brand">AI Builder OS</strong>
+      <nav aria-label="Workspace"><a>Workspace</a><a>Open project</a><a class="inbox">Inbox<i></i></a><a>New project</a></nav>
+      <label class="search">⌕ <span>Search projects, files, or agents...</span></label>
+      <span class="avatar">JD</span><span class="user">John Doe</span><span>⌄</span>
+    </header>
+    <header class="project-header">
+      <strong>AI Builder OS <span>⌄</span></strong>
+      <nav aria-label="Project"><a>Agents</a><a>Requirements</a><a>Delivery</a><a>Quality</a><a>Deploy</a><a class="selected">Operations</a></nav>
+    </header>
+    <main>
+      <div class="breadcrumbs">Operations <span>›</span> Execution graphs</div>
+      <section class="page-heading">
+        <div><h1>Execution graphs</h1><p>Inspect node progress, executor use, checkpoints and the exact failure boundary.</p></div>
+        <div class="read-only"><b>Controller-authoritative</b><span>Read-only projection</span></div>
+      </section>
+      <section class="filter-bar">
+        <label>State <button>All states <span>⌄</span></button></label>
+        <label>Executor <button>All executors <span>⌄</span></button></label>
+        <label>Checkpoint <button>All checkpoints <span>⌄</span></button></label>
+        <label>Risk <button>All risk levels <span>⌄</span></button></label>
+        <button class="search-box">⌕&nbsp;&nbsp; Search nodes or steps...</button>
+      </section>
+
+      <div class="graph-layout">
+        <section class="graph-panel panel">
+          <header class="graph-summary">
+            <div><h2>R130 · Hybrid execution graph</h2><p>Graph graph_r130_01 · Task 471 · Observation mode</p></div>
+            <dl><div><dt>Progress</dt><dd>6 / 8</dd><small>nodes complete</small></div><div><dt>Critical path</dt><dd>14m</dd><small>estimated</small></div><div><dt>Checkpoints</dt><dd>3</dd><small>reused</small></div><div><dt>Escalation</dt><dd class="red-text">1</dd><small>active</small></div></dl>
+          </header>
+          <div class="node-map" aria-label="Execution graph dependency map">
+            <article class="node done"><b>1</b><div><strong>Compile plan</strong><span>Deterministic · 1m 12s</span></div><i>✓</i></article>
+            <span class="edge"></span>
+            <article class="node done"><b>2</b><div><strong>Assemble context</strong><span>Deterministic · 2m 04s</span></div><i>✓</i></article>
+            <span class="edge"></span>
+            <article class="node reused"><b>3</b><div><strong>Fetch knowledge</strong><span>RAG executor · 3m 21s</span><em>▣ Checkpoint reused</em></div><i>✓</i></article>
+            <span class="edge"></span>
+            <article class="node selected"><b>4</b><div><strong>Validate capability evidence</strong><span>Local executor · 2m 18s</span></div><i>◉</i></article>
+            <span class="branch-edge"></span>
+            <div class="node-branch">
+              <article class="node waiting"><b>5</b><div><strong>Generate answer</strong><span>Codex escalation · waiting</span></div><i>…</i></article>
+              <article class="node approval"><b>6</b><div><strong>Update project state</strong><span>Approval required</span></div><i>Ⅱ</i></article>
+            </div>
+            <span class="edge"></span>
+            <article class="node blocked"><b>7</b><div><strong>Reconcile outcome</strong><span>Downstream blocked</span></div><i>●</i></article>
+          </div>
+          <div class="node-table" role="table" aria-label="Execution graph nodes">
+            <div class="node-row node-head" role="row"><span>#</span><span>Node</span><span>State</span><span>Executor tier</span><span>Checkpoint</span><span>Duration</span><span>Validation</span></div>
+            <div class="node-row" role="row"><span>1</span><b>Compile plan</b><span><i class="dot green-dot"></i>Completed</span><span>Deterministic</span><span>None</span><span>1m 12s</span><span class="pass">Passed</span></div>
+            <div class="node-row" role="row"><span>2</span><b>Assemble context</b><span><i class="dot green-dot"></i>Completed</span><span>Deterministic</span><span>None</span><span>2m 04s</span><span class="pass">Passed</span></div>
+            <div class="node-row" role="row"><span>3</span><b>Fetch knowledge</b><span><i class="dot green-dot"></i>Completed</span><span>RAG executor</span><span class="blue-text">▣ Reused</span><span>3m 21s</span><span class="pass">Passed</span></div>
+            <div class="node-row active" role="row"><span>4</span><b>Validate capability evidence</b><span class="blue-text">◉ Running</span><span>Local</span><span>None</span><span>2m 18s</span><span class="running">In progress</span></div>
+            <div class="node-row" role="row"><span>5</span><b>Generate answer</b><span class="amber-text">● Waiting</span><span>Codex</span><span>None</span><span>—</span><span>Pending</span></div>
+            <div class="node-row" role="row"><span>6</span><b>Update project state</b><span class="red-text">● Approval held</span><span>Deterministic</span><span>None</span><span>—</span><span>Pending</span></div>
+            <div class="node-row" role="row"><span>7</span><b>Reconcile outcome</b><span>● Blocked</span><span>Deterministic</span><span>None</span><span>—</span><span>Not run</span></div>
+          </div>
+          <footer class="critical-path">
+            <div><h3>Execution timeline · critical path</h3><p>Validated siblings remain reusable when one node escalates.</p></div>
+            <ol><li class="complete"><i></i><b>10:22</b><span>Compile</span></li><li class="complete"><i></i><b>1m 12s</b><span>Context</span></li><li class="complete"><i></i><b>3m 21s</b><span>Knowledge · reused</span></li><li class="current"><i></i><b>8m 55s</b><span>Validate</span></li><li class="wait"><i></i><b>~14m</b><span>Escalate</span></li><li class="held"><i></i><b>—</b><span>Approval</span></li><li><i></i><b>—</b><span>Reconcile</span></li></ol>
+          </footer>
+        </section>
+
+        <aside class="node-detail panel">
+          <header class="panel-title"><div><span class="eyebrow">Node 4 of 7</span><h2>Validate capability evidence</h2><p>Local executor · started 10:31 · 2m 18s elapsed</p></div><b class="status blue-status">Running</b></header>
+          <nav class="tabs" aria-label="Node detail"><b>Overview</b><span>Inputs</span><span>Validation</span><span>Attempts</span></nav>
+          <section><h3>Lineage</h3><dl><div><dt>Graph</dt><dd>graph_r130_01</dd></div><div><dt>Task</dt><dd>R130 · Task 471</dd></div><div><dt>Depends on</dt><dd>3 · Fetch knowledge</dd></div><div><dt>Next nodes</dt><dd>5 · Generate; 6 · Update</dd></div></dl></section>
+          <section><h3>Executor decision</h3><dl><div><dt>Selected</dt><dd>Local executor</dd></div><div><dt>Reason</dt><dd>Evidence-qualified for review</dd></div><div><dt>Fallback</dt><dd>Governed Codex tier</dd></div><div><dt>Attempt</dt><dd>1 of 2 maximum</dd></div></dl></section>
+          <section><h3>Checkpoint</h3><dl><div><dt>State</dt><dd>None for this node</dd></div><div><dt>Will create</dt><dd>After successful validation</dd></div><div><dt>Privacy</dt><dd>Project namespace only</dd></div></dl></section>
+          <section><h3>Validation</h3><dl><div><dt>State</dt><dd class="blue-text">◉ In progress</dd></div><div><dt>Rules</dt><dd>Schema · evidence · policy</dd></div><div><dt>Current step</dt><dd>2 / 4 checks</dd></div><div><dt>Evidence</dt><dd>12 sources · 3 capability claims</dd></div></dl></section>
+          <section><h3>Escalation</h3><dl><div><dt>Status</dt><dd>Not escalated</dd></div><div><dt>Condition</dt><dd>Invalid output or low confidence</dd></div><div><dt>Target</dt><dd>Authorized Codex executor</dd></div></dl></section>
+          <footer class="governed-note"><b>↪ Governed fallback</b><p>Only this node and its minimum necessary context may escalate. Validated sibling nodes are not repeated.</p><code>NODE_VALIDATION_PENDING</code></footer>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <div class="exceptions-concept graph-exceptions">
+    <header class="global-header"><strong class="brand">AI Builder OS</strong><nav><a>Workspace</a><a>Open project</a><a>Inbox</a><a>New project</a></nav><label class="search">⌕ <span>Search projects, files, or agents...</span></label><span class="avatar">JD</span></header>
+    <header class="project-header"><strong>AI Builder OS <span>⌄</span></strong><nav><a>Agents</a><a>Requirements</a><a>Delivery</a><a>Quality</a><a>Deploy</a><a class="selected">Operations</a></nav></header>
+    <main>
+      <div class="breadcrumbs">Operations <span>›</span> Execution graphs <span>›</span> Exception states</div>
+      <section class="page-heading"><div><h1>Execution graph · exception states</h1><p>Fail-closed fixtures for interruption, stale checkpoints, partial failure and exact-once reconciliation.</p></div><div class="fixture-label"><b>Mock states</b><span>Not live workflow claims</span></div></section>
+      <section class="state-grid">
+        <article class="state-card danger-card"><header><div><span class="state-icon danger-bg">!</span><div><h2>Stale checkpoint</h2><p>Source hash changed since last execution</p></div></div><b class="status red">Requires recompute</b></header><dl><div><dt>Graph identity</dt><dd>graph_r130_01</dd></div><div><dt>Node identity</dt><dd>node_assemble_context</dd></div><div><dt>Detected evidence</dt><dd>Source hash 7e3f… → d1b4…</dd></div><div><dt>Preserved work</dt><dd>Independent nodes 1 and 3</dd></div><div><dt>Failure boundary</dt><dd>Node 2 and dependents</dd></div><div><dt>Reason code</dt><dd><code>CHECKPOINT_STALE_HASH</code></dd></div></dl><footer>Recompute establishes a new deterministic path. The stale output is not reused.</footer></article>
+        <article class="state-card warning-card"><header><div><span class="state-icon amber-bg">△</span><div><h2>Partial failure</h2><p>One node failed; validated siblings preserved</p></div></div><b class="status amber">Partially completed</b></header><dl><div><dt>Graph identity</dt><dd>graph_r130_01</dd></div><div><dt>Node identity</dt><dd>node_rank_candidates</dd></div><div><dt>Detected evidence</dt><dd>Exit code 1 · validation error</dd></div><div><dt>Preserved work</dt><dd>Validated sibling checkpoints</dd></div><div><dt>Failure boundary</dt><dd>Failed node and dependents</dd></div><div><dt>Reason code</dt><dd><code>NODE_EXECUTION_FAILED</code></dd></div></dl><footer>Validated siblings remain available after this node is corrected.</footer></article>
+        <article class="state-card neutral-card"><header><div><span class="state-icon gray-bg">◷</span><div><h2>Waiting for approval</h2><p>Mutation lane held pending human decision</p></div></div><b class="status gray">Awaiting approval</b></header><dl><div><dt>Graph identity</dt><dd>graph_r130_01</dd></div><div><dt>Node identity</dt><dd>node_commit_mutation</dd></div><div><dt>Detected evidence</dt><dd>Mutation requires approval</dd></div><div><dt>Preserved work</dt><dd>All upstream work preserved</dd></div><div><dt>Failure boundary</dt><dd>Downstream nodes held</dd></div><div><dt>Reason code</dt><dd><code>APPROVAL_REQUIRED</code></dd></div></dl><footer>No executor is permitted to proceed until the existing approval workflow records authority.</footer></article>
+        <article class="state-card warning-card"><header><div><span class="state-icon amber-bg">?</span><div><h2>Ambiguous recovery</h2><p>Terminal reconciliation blocked</p></div></div><b class="status amber">Needs inspection</b></header><dl><div><dt>Graph identity</dt><dd>graph_r130_01</dd></div><div><dt>Node identity</dt><dd>node_reconcile_outcome</dd></div><div><dt>Detected evidence</dt><dd>Conflicting terminal receipts</dd></div><div><dt>Preserved work</dt><dd>Outputs before reconciliation</dd></div><div><dt>Failure boundary</dt><dd>Terminal commit only</dd></div><div><dt>Reason code</dt><dd><code>AMBIGUOUS_RECOVERY</code></dd></div></dl><footer>Exact-once reconciliation stays blocked until governed inspection resolves the conflict.</footer></article>
+      </section>
+      <section class="attempt-rail reconciliation panel"><div><h2>Exact-once reconciliation</h2><p>Deterministic recovery across retries, interruptions and partial writes.</p></div><ol><li class="done"><i>1</i><div><b>Graph identity verified</b><span>Authorization confirmed</span></div></li><li class="done"><i>2</i><div><b>Checkpoints revalidated</b><span>Compatible inputs only</span></div></li><li class="done"><i>3</i><div><b>Mutation receipt matched</b><span>Single receipt verified</span></div></li><li class="active"><i>4</i><div><b>Terminal outcome committed</b><span>One authoritative result</span></div></li><li><i>5</i><div><b>Duplicate replay ignored</b><span>Recognized as no-op</span></div></li></ol></section>
+    </main>
+  </div>
+
+  <div class="mobile-concept graph-mobile">
+    <div class="phone graph-phone">
+      <div class="phone-bar"><span>9:41</span><span>● ● ◼</span></div><header><button>☰</button><strong>AI Builder OS</strong><span class="avatar">JD</span></header><div class="mobile-crumb">AI Builder OS <span>›</span> Operations</div>
+      <main><h1>Execution graphs</h1><p>Read-only graph progress and recovery evidence.</p><div class="mobile-controller"><b>Controller-authoritative</b><span>Read-only</span></div>
+        <a class="graph-card" href="#node-detail"><strong>R130 · Hybrid execution graph</strong><span>6 / 8 complete · 3 reused · 1 escalation</span><i>›</i></a>
+        <section class="mobile-timeline"><article class="complete"><b>1</b><div><strong>Compile plan</strong><span>Completed · 2m 14s</span></div><em>Deterministic</em></article><article class="complete"><b>2</b><div><strong>Assemble context</strong><span>Completed · 1m 03s</span></div><em>Retriever</em></article><article class="selected"><b>3</b><div><strong>Validate capability</strong><span>Waiting escalation · 4m 27s</span></div><em>Validator</em></article><article><b>4</b><div><strong>Run analysis</strong><span>Pending</span></div><em>Analyzer</em></article><article class="approval"><b>5</b><div><strong>Await approval</strong><span>Held</span></div><em>Controller</em></article><article><b>6</b><div><strong>Commit mutation</strong><span>Pending</span></div><em>Mutator</em></article><article><b>7</b><div><strong>Reconcile outcome</strong><span>Pending</span></div><em>Recorder</em></article></section>
+        <aside class="mobile-note">Execution graphs are read-only. No routing, approval or mutation controls are exposed in this workspace.</aside>
+      </main>
+    </div>
+    <div class="phone detail-phone" id="node-detail">
+      <div class="phone-bar"><span>9:41</span><span>● ● ◼</span></div><header><button>‹</button><strong>Node detail</strong><span class="avatar">JD</span></header>
+      <main><span class="eyebrow">SELECTED NODE</span><h1>Validate capability evidence</h1><b class="status amber large">Waiting escalation</b><p>Node 3 of 7 · R130 · Hybrid execution graph</p><nav class="mobile-tabs"><b>Overview</b><span>Inputs</span><span>Validation</span><span>Attempts</span></nav>
+        <section class="mobile-section"><h2>Lineage</h2><dl><div><dt>Graph</dt><dd>graph_r130_01</dd></div><div><dt>Node</dt><dd>3 / 7</dd></div><div><dt>Depends on</dt><dd>Assemble context</dd></div><div><dt>Next node</dt><dd>Run analysis</dd></div></dl></section>
+        <section class="mobile-section"><h2>Executor decision</h2><dl><div><dt>Decision</dt><dd>Escalate</dd></div><div><dt>Reason</dt><dd><code>NODE_OUTPUT_INVALID</code></dd></div><div><dt>Current tier</dt><dd>Local validator</dd></div><div><dt>Target</dt><dd>Governed Codex</dd></div></dl></section>
+        <section class="mobile-section"><h2>Checkpoint</h2><dl><div><dt>State</dt><dd>Saved</dd></div><div><dt>Checkpoint</dt><dd>ckpt_r130_03</dd></div><div><dt>Artifacts</dt><dd>2 validated items</dd></div></dl></section>
+        <section class="mobile-section"><h2>Validation</h2><dl><div><dt>Result</dt><dd class="red-text">Invalid</dd></div><div><dt>Evidence</dt><dd>Unavailable locally</dd></div><div><dt>Preserved</dt><dd>Nodes 1 and 2</dd></div></dl></section>
+        <section class="mobile-fallback"><b>↪ Governed fallback</b><p>Only this node and minimum necessary context move to the authorized Codex tier.</p><code>NODE_OUTPUT_INVALID</code></section>
+      </main>
+    </div>
+  </div>
+  <script>
+    const view = new URLSearchParams(location.search).get("view");
+    if (view === "exceptions") document.body.classList.add("show-exceptions");
+    if (view === "mobile") document.body.classList.add("show-mobile");
+  </script>
+</body>
+</html>

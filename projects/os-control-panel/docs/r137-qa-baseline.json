@@ -1,0 +1,145 @@
+{
+  "requirement_id": "R137",
+  "authorization_proposal_id": "b5bc3d64-bba2-42b0-bc95-201e8dc22f69",
+  "authorization_proposal_revision": 1,
+  "source_sha256": "a35bc65fd465eae389de2a7a9ddcb1d5faee90d677dc817d290b5ee55c8ebff8",
+  "status": "KNOWN_FAILURES",
+  "runs": [
+    {
+      "report_id": "427bcf1fdaef86a7fa32518d8a0201627e630ad3458eba566abd338e4ec94b37",
+      "order": "stable",
+      "seed": 0,
+      "cases": 801,
+      "passing": 793,
+      "observed_failures": 8
+    },
+    {
+      "report_id": "2026ec362e12438ab616544e2d934bbbdccaec80a6bcf94056143f5c20042b20",
+      "order": "stable",
+      "seed": 0,
+      "cases": 801,
+      "passing": 793,
+      "observed_failures": 8
+    },
+    {
+      "report_id": "aec97ef56ae0cf299bf92a97423e9bf52311c4abb776005deaf17b30262bef72",
+      "order": "shuffled",
+      "seed": 137,
+      "cases": 801,
+      "passing": 793,
+      "observed_failures": 8
+    }
+  ],
+  "exact_outcome_and_failure_fingerprint_match": true,
+  "isolated_module_results": {
+    "qa_baseline": {
+      "cases": 15,
+      "failures": 0
+    },
+    "workspace": {
+      "cases": 274,
+      "failures": 2
+    },
+    "hosted_learning": {
+      "cases": 9,
+      "failures": 6
+    }
+  },
+  "quarantine": [
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_admitted_landing_prioritizes_profile_workflow",
+      "fingerprint": "f1ecbde694b938f9d508363a116dacf83c35f224f3cda85c0b6845e81ecaec13",
+      "source_sha256": "a35bc65fd465eae389de2a7a9ddcb1d5faee90d677dc817d290b5ee55c8ebff8",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R139 baseline; R137 proposal b5bc3d64-bba2-42b0-bc95-201e8dc22f69 revision 1; QA report 427bcf1fdaef86a7fa32518d8a0201627e630ad3458eba566abd338e4ec94b37",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_hosted_learning_package_has_required_deployment_files",
+      "fingerprint": "891acdfb37811272ac63ba7cce5c6d2d0ef4039784906c1f6f9bc50e62378bc8",
+      "source_sha256": "a35bc65fd465eae389de2a7a9ddcb1d5faee90d677dc817d290b5ee55c8ebff8",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R139 baseline; R137 proposal b5bc3d64-bba2-42b0-bc95-201e8dc22f69 revision 1; QA report 427bcf1fdaef86a7fa32518d8a0201627e630ad3458eba566abd338e4ec94b37",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_non_approved_user_can_open_learning_preview_dialog",
+      "fingerprint": "bcd5824dc5fb620ec3aac832c6a19a24d5c10cef0c37ebe767e56b82f147135d",
+      "source_sha256": "a35bc65fd465eae389de2a7a9ddcb1d5faee90d677dc817d290b5ee55c8ebff8",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R139 baseline; R137 proposal b5bc3d64-bba2-42b0-bc95-201e8dc22f69 revision 1; QA report 427bcf1fdaef86a7fa32518d8a0201627e630ad3458eba566abd338e4ec94b37",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_non_approved_user_can_submit_access_request",
+      "fingerprint": "f0f468beb6887d01e60258503f9105b8fe0b3568ff3851c7bfc753eacae24247",
+      "source_sha256": "a35bc65fd465eae389de2a7a9ddcb1d5faee90d677dc817d290b5ee55c8ebff8",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R139 baseline; R137 proposal b5bc3d64-bba2-42b0-bc95-201e8dc22f69 revision 1; QA report 427bcf1fdaef86a7fa32518d8a0201627e630ad3458eba566abd338e4ec94b37",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_signed_out_oidc_state_explains_pilot_shell",
+      "fingerprint": "15c4c6cd24c2cf154cfc58a64f6ef0e9f8f48dc8631bfca1f4e431f62322e1a4",
+      "source_sha256": "a35bc65fd465eae389de2a7a9ddcb1d5faee90d677dc817d290b5ee55c8ebff8",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R139 baseline; R137 proposal b5bc3d64-bba2-42b0-bc95-201e8dc22f69 revision 1; QA report 427bcf1fdaef86a7fa32518d8a0201627e630ad3458eba566abd338e4ec94b37",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_hosted_learning.HostedLearningTests.test_standalone_navigation_renders_agent_owned_learning_plan",
+      "fingerprint": "5e2c9cd376f9bcfbb5defcfae2ca4b0538ffe96e5e4555b832870e320efaeb92",
+      "source_sha256": "a35bc65fd465eae389de2a7a9ddcb1d5faee90d677dc817d290b5ee55c8ebff8",
+      "owner": "QA",
+      "reason": "Existing hosted-learning landing, access, preview or navigation expectation differs from current behavior.",
+      "evidence": "R139 baseline; R137 proposal b5bc3d64-bba2-42b0-bc95-201e8dc22f69 revision 1; QA report 427bcf1fdaef86a7fa32518d8a0201627e630ad3458eba566abd338e4ec94b37",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_workspace.WorkspaceSummaryTests.test_learning_concept_navigation_sections_follow_family_hierarchy",
+      "fingerprint": "6807b55702c85e10ca2dad38cc9eb810d5a7919ef1937d64a739634170e4ca89",
+      "source_sha256": "a35bc65fd465eae389de2a7a9ddcb1d5faee90d677dc817d290b5ee55c8ebff8",
+      "owner": "QA",
+      "reason": "Existing concept-family hierarchy expectation differs from current behavior.",
+      "evidence": "R139 baseline; R137 proposal b5bc3d64-bba2-42b0-bc95-201e8dc22f69 revision 1; QA report 427bcf1fdaef86a7fa32518d8a0201627e630ad3458eba566abd338e4ec94b37",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    },
+    {
+      "test_id": "test_workspace.WorkspaceSummaryTests.test_personalized_learning_plan_prefers_parent_step_for_recommended_child",
+      "fingerprint": "e8727f2320a8c2320546da025bc9657049225e436115182c02001352d06eaf80",
+      "source_sha256": "a35bc65fd465eae389de2a7a9ddcb1d5faee90d677dc817d290b5ee55c8ebff8",
+      "owner": "QA",
+      "reason": "Existing concept-family hierarchy expectation differs from current behavior.",
+      "evidence": "R139 baseline; R137 proposal b5bc3d64-bba2-42b0-bc95-201e8dc22f69 revision 1; QA report 427bcf1fdaef86a7fa32518d8a0201627e630ad3458eba566abd338e4ec94b37",
+      "expires_at": "2026-10-27T00:00:00+00:00",
+      "removal_condition": "Product Director confirms intended behavior; an authorized change restores the existing assertion or explicitly replaces its expectation with evidence. No silent retirement."
+    }
+  ],
+  "expiry_validation": {
+    "at": "2026-10-27T00:00:00+00:00",
+    "status": "REGRESSION",
+    "new_regressions": 8
+  },
+  "consumer_validation": {
+    "quality_report_id": "2026ec362e12438ab616544e2d934bbbdccaec80a6bcf94056143f5c20042b20",
+    "pm_report_id": "2026ec362e12438ab616544e2d934bbbdccaec80a6bcf94056143f5c20042b20",
+    "raw_output_persisted": false,
+    "release_and_delivery_use_same_quality_authority": true,
+    "delivery_report_id": "2026ec362e12438ab616544e2d934bbbdccaec80a6bcf94056143f5c20042b20",
+    "release_report_id": "2026ec362e12438ab616544e2d934bbbdccaec80a6bcf94056143f5c20042b20",
+    "release_quality_status": "KNOWN_FAILURES",
+    "approval_persistence_mocked": true
+  }
+}

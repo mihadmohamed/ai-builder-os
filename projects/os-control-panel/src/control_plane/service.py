@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import importlib
 import hashlib
+import json
 import secrets
 import re
+import subprocess
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -23,6 +26,7 @@ from .approval_policy import ACTION_RISKS, EXTERNAL_APPROVAL_RISKS, build_action
 from .models import CodexWorkRequest, PMProposalRecord, WorkflowDecision, WorkPacket
 from .storage import (
     append_history,
+    append_history_locked,
     atomic_write_json,
     atomic_write_text,
     control_data_dir,
@@ -37,6 +41,7 @@ from .storage import (
 
 
 _LEASE_VERIFIER_VERSION = 1
+_KNOWN_DEFECT_POLICY_VERSION = "r125-code2-v1"
 
 
 def _lease_verifier(token: str, salt: str) -> str:
@@ -57,6 +62,12 @@ def _discard_lease_verifier(run: dict[str, Any]) -> None:
     run.pop("lease_verifier", None)
     run.pop("lease_verifier_salt", None)
     run.pop("lease_verifier_version", None)
+
+
+def _stable_json_sha256(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    ).hexdigest()
 
 
 def _refresh_codex_native_learning_observations(project_name: str, trigger_id: str) -> None:
@@ -161,6 +172,66 @@ class WorkflowController:
         "secret",
         "technical",
     }
+    LEGACY_TASK_ZERO_STATUS = "RETIRED"
+    LEGACY_TASK_ZERO_TITLE = "Run validation suite"
+    LEGACY_TASK_ZERO_REQUIRED_PREFIX = (
+        "Goal:\n"
+        "Verify the current project state using the available validation mechanism.\n\n"
+        "Requirements:\n"
+        "- Run the project validation suite\n"
+        "- Report pass/fail clearly\n"
+        "- Highlight missing fixtures or tooling gaps if validation is not yet ready\n\n"
+        "Validation:\n"
+        "- Use the project-local deterministic validation runner\n"
+        "- Report whether the validation path itself is missing or incomplete\n\n"
+        "Output:\n"
+    )
+    LEGACY_TASK_ZERO_EVIDENCE_EVENTS = {
+        "implementation_evidence_recorded",
+        "automatic_delivery_reconciled",
+        "partial_delivery_reconciled",
+        "requirement_retired",
+    }
+
+    @staticmethod
+    def _legacy_task_zero_body_matches(body: str) -> bool:
+        normalized = body.replace("\r\n", "\n").strip()
+        if not normalized.startswith(WorkflowController.LEGACY_TASK_ZERO_REQUIRED_PREFIX):
+            return False
+        output_and_rules = normalized[len(WorkflowController.LEGACY_TASK_ZERO_REQUIRED_PREFIX):]
+        output, separator, task_rules = output_and_rules.partition("\n\n## Task Rules\n\n")
+        output_lines = [line for line in output.splitlines() if line.strip()]
+        if not output_lines or any(not line.startswith("- ") for line in output_lines):
+            return False
+        if separator:
+            rule_lines = [line for line in task_rules.splitlines() if line.strip()]
+            if not rule_lines or any(not line.startswith("- ") for line in rule_lines):
+                return False
+        return True
+
+    @staticmethod
+    def _legacy_task_zero_evidence_is_valid(event: dict[str, Any]) -> bool:
+        event_type = str(event.get("event_type", ""))
+        completed = event.get("completed_task_numbers")
+        if event_type == "implementation_evidence_recorded":
+            return (
+                str(event.get("status", "")).upper() == "COMPLETED"
+                and isinstance(event.get("tests"), list)
+                and bool(event.get("tests"))
+            )
+        if event_type == "automatic_delivery_reconciled":
+            return isinstance(completed, list) and bool(completed)
+        if event_type == "partial_delivery_reconciled":
+            return (
+                isinstance(completed, list)
+                and bool(completed)
+                and event.get("remaining_task_numbers") == []
+            )
+        if event_type == "requirement_retired":
+            return bool(str(event.get("authorization", "")).strip()) and bool(
+                str(event.get("reason", "")).strip()
+            )
+        return False
 
     def list_projects(self) -> list[str]:
         return [item.name for item in list_project_locations()]
@@ -318,6 +389,672 @@ class WorkflowController:
             },
         }
 
+    @staticmethod
+    def _legacy_task_zero_identity(task: Any, position: int) -> str:
+        return _stable_json_sha256(
+            {
+                "number": task.number,
+                "title": task.title,
+                "task_type": task.task_type,
+                "status": task.status,
+                "requirements": list(task.requirements),
+                "body": task.body,
+                "position": position,
+                "task_type_explicit": task.task_type_explicit,
+            }
+        )
+
+    @staticmethod
+    def _replace_legacy_task_zero_status(source: str) -> str:
+        """Replace only the Task 0 status token, preserving every other byte."""
+        start = re.search(r"(?m)^## Task 0:[^\r\n]*(?:\r?\n)", source)
+        if start is None:
+            raise ValueError("Legacy Task 0 source block is missing")
+        following = re.search(r"(?m)^## Task \d+:", source[start.end():])
+        end = start.end() + following.start() if following is not None else len(source)
+        block = source[start.start():end]
+        status_pattern = re.compile(r"(?m)^(Status:[ \t]*)TODO([ \t]*)(\r?\n|$)")
+        matches = list(status_pattern.finditer(block))
+        if len(matches) != 1:
+            raise ValueError("Legacy Task 0 must contain exactly one TODO status line")
+        updated = status_pattern.sub(r"\1RETIRED\2\3", block, count=1)
+        return source[:start.start()] + updated + source[end:]
+
+    @staticmethod
+    def _validate_legacy_prepared_transaction(
+        transaction: dict[str, Any],
+        *,
+        payload: dict[str, Any],
+        payload_sha256: str,
+        authorization_seal: str,
+    ) -> tuple[str, str, dict[str, Any]]:
+        """Validate private recovery state before it can affect canonical files."""
+        if (
+            transaction.get("status") != "PREPARED"
+            or transaction.get("idempotency_key") != payload["idempotency_key"]
+            or transaction.get("payload") != payload
+            or transaction.get("payload_sha256") != payload_sha256
+            or transaction.get("authorization_seal") != authorization_seal
+        ):
+            raise ValueError("Another legacy Task 0 reconciliation transaction requires recovery")
+        before_text = transaction.get("tasks_before_text")
+        after_text = transaction.get("tasks_after_text")
+        event = transaction.get("history_event")
+        evidence_projection = transaction.get("evidence_projection")
+        if not isinstance(before_text, str) or not isinstance(after_text, str) or not isinstance(event, dict):
+            raise ValueError("Legacy reconciliation recovery record is malformed")
+        if not isinstance(evidence_projection, list) or any(
+            not isinstance(item, dict) for item in evidence_projection
+        ):
+            raise ValueError("Legacy reconciliation recovery evidence is malformed")
+        before_sha256 = hashlib.sha256(before_text.encode("utf-8")).hexdigest()
+        after_sha256 = hashlib.sha256(after_text.encode("utf-8")).hexdigest()
+        if (
+            transaction.get("tasks_before_sha256") != before_sha256
+            or transaction.get("tasks_after_sha256") != after_sha256
+            or payload["source_tasks_sha256"] != before_sha256
+            or WorkflowController._replace_legacy_task_zero_status(before_text) != after_text
+        ):
+            raise ValueError("Legacy reconciliation recovery record failed task integrity checks")
+        expected_event_fields = {
+            "event_type": "legacy_task_zero_reconciled",
+            "source": "deterministic-controller",
+            "authorization_seal": authorization_seal,
+            "task_number": 0,
+            "before_status": "TODO",
+            "after_status": WorkflowController.LEGACY_TASK_ZERO_STATUS,
+            "source_requirements_sha256": payload["source_requirements_sha256"],
+            "source_tasks_before_sha256": before_sha256,
+            "source_tasks_after_sha256": after_sha256,
+            "approval_payload_sha256": _stable_json_sha256(payload),
+            "payload_sha256": payload_sha256,
+            "idempotency_key": payload["idempotency_key"],
+            "evidence_event_ids": payload["evidence_event_ids"],
+        }
+        if any(event.get(key) != value for key, value in expected_event_fields.items()):
+            raise ValueError("Legacy reconciliation recovery record failed history integrity checks")
+        if transaction.get("history_event_sha256") != _stable_json_sha256(event):
+            raise ValueError("Legacy reconciliation recovery event hash is invalid")
+        if (
+            [item.get("event_id") for item in evidence_projection]
+            != payload["evidence_event_ids"]
+            or event.get("evidence_sha256") != _stable_json_sha256(evidence_projection)
+            or transaction.get("evidence_projection_sha256")
+            != _stable_json_sha256(evidence_projection)
+        ):
+            raise ValueError("Legacy reconciliation recovery evidence integrity is invalid")
+        return before_text, after_text, event
+
+    def _legacy_task_zero_context(self, project_name: str) -> dict[str, Any]:
+        from workspace import (
+            IMPLEMENTATION_ACTIVE_STATES,
+            list_implementation_runs,
+            load_requirement_document,
+            load_task_document,
+        )
+
+        root = project_path(project_name)
+        requirements = load_requirement_document(project_name)
+        tasks = load_task_document(project_name)
+        zero_tasks = [
+            (position, task)
+            for position, task in enumerate(tasks.tasks)
+            if task.number == 0
+        ]
+        blockers: list[str] = []
+        if len(zero_tasks) != 1:
+            blockers.append("Exactly one Task 0 record is required.")
+            position, task = -1, None
+        else:
+            position, task = zero_tasks[0]
+        known_statuses = {
+            record.id: record.status.strip().upper()
+            for record in requirements.all_requirements
+        }
+        terminal_requirement_statuses = {"DONE", "RETIRED"}
+        if task is not None:
+            if position != 0:
+                blockers.append("The legacy scaffold Task 0 must remain the first task record.")
+            if task.status.strip().upper() != "TODO":
+                blockers.append("Task 0 is not unresolved legacy work.")
+            if task.title.strip() != self.LEGACY_TASK_ZERO_TITLE:
+                blockers.append("Task 0 does not match the legacy scaffold title.")
+            if task.task_type.strip() != "Validation Task":
+                blockers.append("Task 0 does not match the legacy validation-task type.")
+            if tuple(task.requirements) != ("R0",):
+                blockers.append("Task 0 does not carry the exact unresolved legacy R0 link.")
+            if any(requirement_id in known_statuses for requirement_id in task.requirements):
+                blockers.append("Task 0 links to a known canonical requirement.")
+            if not self._legacy_task_zero_body_matches(task.body):
+                blockers.append("Task 0 does not match the verified legacy scaffold validation body.")
+        if not any(item.number > 0 for item in tasks.tasks):
+            blockers.append("A legacy scaffold record requires preserved positive-number delivery tasks.")
+        active_requirements = sorted(
+            requirement_id
+            for requirement_id, status in known_statuses.items()
+            if status not in terminal_requirement_statuses
+        )
+        if active_requirements:
+            blockers.append(
+                "Canonical requirements still contain genuine active work: "
+                + ", ".join(active_requirements)
+                + "."
+            )
+        active_tasks = sorted(
+            item.number
+            for item in tasks.tasks
+            if item.number != 0 and item.status.strip().upper() in {"TODO", "IN_PROGRESS"}
+        )
+        if active_tasks:
+            blockers.append(
+                "Positive-number tasks still contain genuine active work: "
+                + ", ".join(str(item) for item in active_tasks)
+                + "."
+            )
+        active_requests = [
+            item.request_id
+            for item in self.list_codex_work_requests(
+                project_name,
+                statuses=("READY_FOR_CODEX", "CLAIMED_BY_CODEX"),
+            )
+            if item.request_kind == "implementation"
+        ]
+        active_runs = [
+            item.run_id
+            for item in list_implementation_runs(project_name)
+            if item.status in IMPLEMENTATION_ACTIVE_STATES
+        ]
+        claimed_runs = [
+            str(item.get("run_id", ""))
+            for item in load_json(
+                control_data_dir(project_name) / "interactive_runs.json", []
+            )
+            if str(item.get("status", "")).upper() == "CLAIMED"
+        ]
+        if active_requests or active_runs or claimed_runs:
+            blockers.append(
+                "Active implementation authority still represents genuine work."
+            )
+
+        candidates: list[dict[str, str]] = []
+        for event in read_history(project_name, limit=1_000_000):
+            event_type = str(event.get("event_type", ""))
+            requirement_id = str(event.get("requirement_id", ""))
+            event_id = str(event.get("event_id", ""))
+            actor = str(event.get("actor", ""))
+            if (
+                event_type not in self.LEGACY_TASK_ZERO_EVIDENCE_EVENTS
+                or not event_id
+                or not actor
+                or requirement_id not in known_statuses
+                or known_statuses[requirement_id] not in terminal_requirement_statuses
+            ):
+                continue
+            if not self._legacy_task_zero_evidence_is_valid(event):
+                continue
+            candidates.append(
+                {
+                    "event_id": event_id,
+                    "event_type": event_type,
+                    "requirement_id": requirement_id,
+                    "actor_sha256": hashlib.sha256(actor.encode("utf-8")).hexdigest(),
+                    "recorded_at": str(event.get("recorded_at", "")),
+                }
+            )
+        if not candidates:
+            blockers.append(
+                "No attributable completed or superseding canonical delivery evidence is available."
+            )
+        identity = self._legacy_task_zero_identity(task, position) if task is not None else ""
+        return {
+            "task": task,
+            "task_position": position,
+            "task_identity_sha256": identity,
+            "requirements_sha256": sha256_file(root / "product" / "requirements.md"),
+            "tasks_sha256": sha256_file(root / "product" / "tasks.md"),
+            "eligible": not blockers,
+            "blockers": blockers,
+            "evidence_candidates": candidates,
+        }
+
+    def inspect_legacy_task_zero(self, project_name: str) -> dict[str, Any]:
+        """Inspect one exact legacy scaffold Task 0 without changing canonical state."""
+        context = self._legacy_task_zero_context(project_name)
+        task = context.pop("task")
+        return {
+            "project_name": project_name,
+            "state": "ELIGIBLE" if context["eligible"] else "INELIGIBLE",
+            "task_number": 0,
+            "task_title": task.title if task is not None else "",
+            "task_status": task.status if task is not None else "",
+            "task_requirements": list(task.requirements) if task is not None else [],
+            **context,
+        }
+
+    @staticmethod
+    def _legacy_task_zero_reconciliation_payload(
+        project_name: str,
+        *,
+        task_identity_sha256: str,
+        reason: str,
+        evidence_event_ids: list[str],
+        source_requirements_sha256: str,
+        source_tasks_sha256: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        clean_reason = " ".join(reason.split())
+        clean_key = idempotency_key.strip()
+        evidence_ids = [item.strip() for item in evidence_event_ids]
+        if len(clean_reason) < 12 or len(clean_reason) > 480:
+            raise ValueError("Legacy reconciliation requires a bounded explicit reason")
+        if re.search(
+            r"(?:/Users/|[A-Za-z]:\\\\Users\\\\|sk-[A-Za-z0-9_-]{10,}|"
+            r"gh[pousr]_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{12,}|"
+            r"(?:password|token|authorization)\s*[:=]|https?://[^\s/@]+:[^\s/@]+@)",
+            clean_reason,
+            re.IGNORECASE,
+        ):
+            raise ValueError("Legacy reconciliation reason must be privacy-safe")
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{8,240}", clean_key):
+            raise ValueError("Legacy reconciliation requires a stable idempotency key")
+        if not re.fullmatch(r"[0-9a-f]{64}", task_identity_sha256):
+            raise ValueError("Legacy reconciliation requires the exact Task 0 identity hash")
+        if not re.fullmatch(r"[0-9a-f]{64}", source_requirements_sha256) or not re.fullmatch(
+            r"[0-9a-f]{64}", source_tasks_sha256
+        ):
+            raise ValueError("Legacy reconciliation requires exact canonical source hashes")
+        if (
+            not evidence_ids
+            or len(evidence_ids) != len(set(evidence_ids))
+            or len(evidence_ids) > 20
+            or any(not re.fullmatch(r"[A-Za-z0-9._:-]{8,160}", item) for item in evidence_ids)
+        ):
+            raise ValueError("Legacy reconciliation requires unique attributable evidence event IDs")
+        return {
+            "project_name": project_name,
+            "task_identity_sha256": task_identity_sha256,
+            "reason": clean_reason,
+            "evidence_event_ids": sorted(evidence_ids),
+            "source_requirements_sha256": source_requirements_sha256,
+            "source_tasks_sha256": source_tasks_sha256,
+            "idempotency_key": clean_key,
+        }
+
+    def describe_legacy_task_zero_reconciliation(
+        self,
+        project_name: str,
+        *,
+        task_identity_sha256: str,
+        reason: str,
+        evidence_event_ids: list[str],
+        source_requirements_sha256: str,
+        source_tasks_sha256: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Describe and seal one exact reconciliation without changing state."""
+        payload = self._legacy_task_zero_reconciliation_payload(
+            project_name,
+            task_identity_sha256=task_identity_sha256,
+            reason=reason,
+            evidence_event_ids=evidence_event_ids,
+            source_requirements_sha256=source_requirements_sha256,
+            source_tasks_sha256=source_tasks_sha256,
+            idempotency_key=idempotency_key,
+        )
+        inspection = self.inspect_legacy_task_zero(project_name)
+        candidates = {
+            item["event_id"]: item for item in inspection["evidence_candidates"]
+        }
+        rejected = [item for item in payload["evidence_event_ids"] if item not in candidates]
+        if rejected:
+            raise ValueError(
+                "Legacy reconciliation evidence is missing or unrecognized: "
+                + ", ".join(rejected)
+            )
+        evidence_projection = [candidates[item] for item in payload["evidence_event_ids"]]
+        descriptor = build_action_descriptor(
+            project_name=project_name,
+            action_name="reconcile_legacy_task_zero",
+            target_type="legacy_task",
+            target_id=f"Task 0:{task_identity_sha256[:16]}",
+            target_revision=0,
+            summary=(
+                "Retire one verified legacy Task 0 while preserving its number, title, "
+                "body, requirement link, order, and history."
+            ),
+            source_state={
+                "requirements_sha256": source_requirements_sha256,
+                "tasks_sha256": source_tasks_sha256,
+                "evidence_sha256": _stable_json_sha256(evidence_projection),
+            },
+            actor_boundary="product-director-human",
+            idempotency_identity=idempotency_key,
+            sealed_payload=payload,
+        )
+        matching = [
+            item for item in read_history(project_name, limit=1_000_000)
+            if str(item.get("idempotency_key", "")) == payload["idempotency_key"]
+        ]
+        if matching:
+            replay = matching[-1]
+            if replay.get("event_type") != "legacy_task_zero_reconciled":
+                raise ValueError(
+                    "Legacy reconciliation idempotency key is already used by another event"
+                )
+            if not secrets.compare_digest(
+                str(replay.get("approval_payload_sha256", "")),
+                _stable_json_sha256(payload),
+            ):
+                raise ValueError(
+                    "Legacy reconciliation idempotency key was reused with different input"
+                )
+            if not secrets.compare_digest(
+                str(replay.get("authorization_seal", "")),
+                descriptor.sealed_payload_sha256,
+            ):
+                raise ValueError("Legacy reconciliation replay authorization seal is mismatched")
+        else:
+            if inspection["state"] != "ELIGIBLE":
+                raise ValueError(
+                    "Legacy Task 0 is ineligible: " + " ".join(inspection["blockers"])
+                )
+            if inspection["task_identity_sha256"] != task_identity_sha256:
+                raise ValueError("Legacy Task 0 identity changed before approval review")
+            if inspection["requirements_sha256"] != source_requirements_sha256:
+                raise ValueError("Requirement source state changed before approval review")
+            if inspection["tasks_sha256"] != source_tasks_sha256:
+                raise ValueError("Task source state changed before approval review")
+        result = descriptor.model_dump(mode="json")
+        result["review_details"] = {
+            "task_identity_sha256": task_identity_sha256,
+            "task_title": inspection["task_title"] or self.LEGACY_TASK_ZERO_TITLE,
+            "before_status": "TODO",
+            "after_status": self.LEGACY_TASK_ZERO_STATUS,
+            "reason": payload["reason"],
+            "evidence_event_ids": payload["evidence_event_ids"],
+            "preservation": (
+                "Status-only: preserve number, title, body, requirement link, order, and history; "
+                "do not delete, complete, relink, renumber, or create R0."
+            ),
+            "external_boundary": "No API billing, deployment, or publication.",
+        }
+        result["chat_fallback"] = "\n".join(
+            [
+                "## Exact legacy Task 0 reconciliation",
+                "",
+                f"- Project: `{project_name}`",
+                f"- Task identity: `{task_identity_sha256}`",
+                f"- Reason: {payload['reason']}",
+                f"- Evidence events: {', '.join(payload['evidence_event_ids'])}",
+                f"- Requirements source: `{source_requirements_sha256}`",
+                f"- Tasks source: `{source_tasks_sha256}`",
+                f"- Idempotency key: `{idempotency_key}`",
+                f"- Seal: `{descriptor.sealed_payload_sha256}`",
+                "",
+                "Approve only this exact canonical status-only reconciliation. "
+                "Reject or cancel to leave product files unchanged.",
+            ]
+        )
+        return result
+
+    def reconcile_legacy_task_zero(
+        self,
+        project_name: str,
+        *,
+        task_identity_sha256: str,
+        reason: str,
+        evidence_event_ids: list[str],
+        source_requirements_sha256: str,
+        source_tasks_sha256: str,
+        idempotency_key: str,
+        expected_authorization_seal: str,
+    ) -> dict[str, Any]:
+        """Reconcile only a verified legacy scaffold Task 0 and preserve its content."""
+        clean_actor = "product-director-via-codex"
+        payload = self._legacy_task_zero_reconciliation_payload(
+            project_name,
+            task_identity_sha256=task_identity_sha256,
+            reason=reason,
+            evidence_event_ids=evidence_event_ids,
+            source_requirements_sha256=source_requirements_sha256,
+            source_tasks_sha256=source_tasks_sha256,
+            idempotency_key=idempotency_key,
+        )
+        clean_reason = payload["reason"]
+        clean_key = payload["idempotency_key"]
+        evidence_ids = payload["evidence_event_ids"]
+        payload_sha256 = _stable_json_sha256({**payload, "actor": clean_actor})
+
+        with project_lock(project_name):
+            tasks_path = project_path(project_name) / "product" / "tasks.md"
+            transaction_path = (
+                control_data_dir(project_name) / "legacy_task_zero_transaction.json"
+            )
+            history = read_history(project_name, limit=1_000_000)
+            same_key = [
+                item for item in history
+                if str(item.get("idempotency_key", "")) == clean_key
+            ]
+            transaction = load_json(transaction_path, {})
+            if transaction.get("status") == "PREPARED":
+                before_text, after_text, prepared_event = self._validate_legacy_prepared_transaction(
+                    transaction,
+                    payload=payload,
+                    payload_sha256=payload_sha256,
+                    authorization_seal=expected_authorization_seal,
+                )
+                current_tasks_sha256 = sha256_file(tasks_path)
+                requirements_path = project_path(project_name) / "product" / "requirements.md"
+                if sha256_file(requirements_path) != payload["source_requirements_sha256"]:
+                    raise ValueError(
+                        "Legacy reconciliation recovery found requirement source drift"
+                    )
+                current_inspection = self.inspect_legacy_task_zero(project_name)
+                current_candidates = {
+                    item["event_id"]: item
+                    for item in current_inspection["evidence_candidates"]
+                }
+                current_evidence_projection = [
+                    current_candidates.get(item)
+                    for item in payload["evidence_event_ids"]
+                ]
+                if (
+                    any(item is None for item in current_evidence_projection)
+                    or current_evidence_projection != transaction["evidence_projection"]
+                ):
+                    raise ValueError(
+                        "Legacy reconciliation recovery found attributable evidence drift"
+                    )
+                before_sha256 = hashlib.sha256(before_text.encode("utf-8")).hexdigest()
+                after_sha256 = hashlib.sha256(after_text.encode("utf-8")).hexdigest()
+                if current_tasks_sha256 not in {before_sha256, after_sha256}:
+                    raise ValueError(
+                        "Legacy reconciliation recovery found unexpected task source drift"
+                    )
+                existing = same_key[-1] if same_key else None
+                if existing is not None and current_tasks_sha256 == before_sha256:
+                    atomic_write_text(tasks_path, after_text)
+                    current_tasks_sha256 = after_sha256
+                if existing is None and current_tasks_sha256 == after_sha256:
+                    existing = append_history_locked(project_name, prepared_event)
+                if existing is not None:
+                    atomic_write_json(
+                        transaction_path,
+                        {
+                            "status": "COMMITTED",
+                            "idempotency_key": clean_key,
+                            "payload_sha256": payload_sha256,
+                            "authorization_seal": expected_authorization_seal,
+                            "history_event_id": str(existing.get("event_id", "")),
+                        },
+                    )
+                    same_key = [existing]
+
+            if same_key:
+                replay = same_key[-1]
+                if replay.get("event_type") != "legacy_task_zero_reconciled":
+                    raise ValueError(
+                        "Legacy reconciliation idempotency key is already used by another event"
+                    )
+                if not secrets.compare_digest(
+                    str(replay.get("payload_sha256", "")), payload_sha256
+                ):
+                    raise ValueError(
+                        "Legacy reconciliation idempotency key was reused with different input"
+                    )
+                if not secrets.compare_digest(
+                    str(replay.get("authorization_seal", "")),
+                    expected_authorization_seal,
+                ):
+                    raise ValueError(
+                        "Legacy reconciliation replay authorization seal is mismatched"
+                    )
+                return {
+                    "project_name": project_name,
+                    "state": "IDEMPOTENT_REPLAY",
+                    "task_number": 0,
+                    "task_status": self.LEGACY_TASK_ZERO_STATUS,
+                    "history_event_id": str(replay.get("event_id", "")),
+                    "tasks_sha256": str(replay.get("source_tasks_after_sha256", "")),
+                }
+
+            descriptor = self.describe_legacy_task_zero_reconciliation(
+                project_name,
+                task_identity_sha256=task_identity_sha256,
+                reason=reason,
+                evidence_event_ids=evidence_event_ids,
+                source_requirements_sha256=source_requirements_sha256,
+                source_tasks_sha256=source_tasks_sha256,
+                idempotency_key=idempotency_key,
+            )
+            if not secrets.compare_digest(
+                descriptor["sealed_payload_sha256"], expected_authorization_seal
+            ):
+                raise ValueError(
+                    "Legacy reconciliation authorization seal is stale or mismatched"
+                )
+            context = self._legacy_task_zero_context(project_name)
+            task = context["task"]
+            if context["requirements_sha256"] != source_requirements_sha256:
+                raise ValueError("Requirement source state changed before legacy reconciliation")
+            if context["tasks_sha256"] != source_tasks_sha256:
+                raise ValueError("Task source state changed before legacy reconciliation")
+            if context["task_identity_sha256"] != task_identity_sha256:
+                raise ValueError("Legacy Task 0 identity changed before reconciliation")
+            if not context["eligible"] or task is None:
+                raise ValueError("Legacy Task 0 is ineligible: " + " ".join(context["blockers"]))
+            candidates = {
+                item["event_id"]: item for item in context["evidence_candidates"]
+            }
+            rejected = [item for item in evidence_ids if item not in candidates]
+            if rejected:
+                raise ValueError(
+                    "Legacy reconciliation evidence is missing or unrecognized: "
+                    + ", ".join(rejected)
+                )
+            tasks_before_text = tasks_path.read_text(encoding="utf-8")
+            tasks_after_text = self._replace_legacy_task_zero_status(tasks_before_text)
+            tasks_after_sha256 = hashlib.sha256(
+                tasks_after_text.encode("utf-8")
+            ).hexdigest()
+            history_event = {
+                "event_id": str(uuid4()),
+                "event_type": "legacy_task_zero_reconciled",
+                "actor": clean_actor,
+                "source": "deterministic-controller",
+                "authorization_seal": expected_authorization_seal,
+                "task_number": 0,
+                "task_title": task.title,
+                "task_identity_sha256": task_identity_sha256,
+                "reason": clean_reason,
+                "evidence_event_ids": sorted(evidence_ids),
+                "evidence_sha256": _stable_json_sha256(
+                    [candidates[item] for item in sorted(evidence_ids)]
+                ),
+                "before_status": task.status,
+                "after_status": self.LEGACY_TASK_ZERO_STATUS,
+                "preserved_requirements": list(task.requirements),
+                "source_requirements_sha256": source_requirements_sha256,
+                "source_tasks_before_sha256": source_tasks_sha256,
+                "source_tasks_after_sha256": tasks_after_sha256,
+                "approval_payload_sha256": _stable_json_sha256(payload),
+                "payload_sha256": payload_sha256,
+                "idempotency_key": clean_key,
+            }
+            atomic_write_json(
+                transaction_path,
+                {
+                    "status": "PREPARED",
+                    "idempotency_key": clean_key,
+                    "payload": payload,
+                    "payload_sha256": payload_sha256,
+                    "authorization_seal": expected_authorization_seal,
+                    "tasks_before_sha256": source_tasks_sha256,
+                    "tasks_after_sha256": tasks_after_sha256,
+                    "tasks_before_text": tasks_before_text,
+                    "tasks_after_text": tasks_after_text,
+                    "history_event": history_event,
+                    "history_event_sha256": _stable_json_sha256(history_event),
+                    "evidence_projection": [
+                        candidates[item] for item in sorted(evidence_ids)
+                    ],
+                    "evidence_projection_sha256": _stable_json_sha256(
+                        [candidates[item] for item in sorted(evidence_ids)]
+                    ),
+                },
+            )
+            try:
+                atomic_write_text(tasks_path, tasks_after_text)
+                event = append_history_locked(project_name, history_event)
+            except BaseException:
+                observed = next(
+                    (
+                        item for item in reversed(read_history(project_name, limit=1_000_000))
+                        if str(item.get("idempotency_key", "")) == clean_key
+                    ),
+                    None,
+                )
+                if (
+                    observed is not None
+                    and observed.get("event_type") == "legacy_task_zero_reconciled"
+                    and observed.get("payload_sha256") == payload_sha256
+                    and observed.get("authorization_seal") == expected_authorization_seal
+                ):
+                    event = observed
+                    if sha256_file(tasks_path) != tasks_after_sha256:
+                        atomic_write_text(tasks_path, tasks_after_text)
+                else:
+                    atomic_write_text(tasks_path, tasks_before_text)
+                    atomic_write_json(
+                        transaction_path,
+                        {
+                            "status": "ROLLED_BACK",
+                            "idempotency_key": clean_key,
+                            "payload_sha256": payload_sha256,
+                            "authorization_seal": expected_authorization_seal,
+                        },
+                    )
+                    raise
+            atomic_write_json(
+                transaction_path,
+                {
+                    "status": "COMMITTED",
+                    "idempotency_key": clean_key,
+                    "payload_sha256": payload_sha256,
+                    "authorization_seal": expected_authorization_seal,
+                    "history_event_id": str(event.get("event_id", "")),
+                },
+            )
+        return {
+            "project_name": project_name,
+            "state": "RECONCILED",
+            "task_number": 0,
+            "task_status": self.LEGACY_TASK_ZERO_STATUS,
+            "original_record_preserved": True,
+            "history_event_id": str(event.get("event_id", "")),
+            "tasks_sha256": tasks_after_sha256,
+        }
+
     def create_codex_work_request(
         self,
         project_name: str,
@@ -330,6 +1067,29 @@ class WorkflowController:
         idempotency_key: str = "",
         request_kind: str = "general",
         payload: dict[str, Any] | None = None,
+        diagnosis_request_id: str = "",
+    ) -> CodexWorkRequest:
+        with project_lock(project_name):
+            return self._create_codex_work_request_locked(
+                project_name, task, requested_by=requested_by, source=source,
+                requested_role=requested_role, requirement_id=requirement_id,
+                idempotency_key=idempotency_key, request_kind=request_kind,
+                payload=payload, diagnosis_request_id=diagnosis_request_id,
+            )
+
+    def _create_codex_work_request_locked(
+        self,
+        project_name: str,
+        task: str,
+        *,
+        requested_by: str,
+        source: str,
+        requested_role: str = "engineer",
+        requirement_id: str = "",
+        idempotency_key: str = "",
+        request_kind: str = "general",
+        payload: dict[str, Any] | None = None,
+        diagnosis_request_id: str = "",
     ) -> CodexWorkRequest:
         clean_task = " ".join(task.split()).strip()
         if not clean_task:
@@ -397,15 +1157,46 @@ class WorkflowController:
             if requirement_id not in known_ids:
                 raise ValueError(f"Unknown requirement: {requirement_id}")
 
+        if diagnosis_request_id:
+            if request_kind != "general" or structured_payload:
+                raise ValueError("Diagnosis review must be a general request with controller-derived lineage")
+            sources = [x for x in self.list_codex_work_requests(project_name)
+                       if x.request_id == diagnosis_request_id]
+            if len(sources) != 1 or sources[0].request_kind != "os_learning_diagnosis" or sources[0].status != "COMPLETED":
+                raise ValueError("Diagnosis review requires one completed diagnosis request")
+            origin = sources[0]
+            expected_role = origin.recommended_next_role.lower().replace(" ", "_")
+            if role != expected_role:
+                raise ValueError("Diagnosis review role does not match governed recommendation")
+            projection = self._diagnosis_route(project_name, origin)
+            if projection.outcome != "actionable":
+                raise ValueError(f"Diagnosis review is {projection.outcome}; do not replay it")
+            structured_payload = {
+                "diagnosis_request_id": origin.request_id,
+                "diagnosis_id": origin.diagnosis_id,
+                "signal_id": origin.payload.get("signal_id", ""),
+                "namespace": origin.payload.get("namespace", "operational"),
+                "capability_id": origin.payload.get("capability_id", ""),
+            }
         store_path = control_data_dir(project_name) / "codex_work_requests.json"
         with project_lock(project_name):
             requests = load_json(store_path, [])
+            if diagnosis_request_id:
+                # One logical review per exact origin, independent of caller keys.
+                reviews = [x for x in requests
+                           if x.get("payload", {}).get("diagnosis_request_id") == diagnosis_request_id]
+                if len(reviews) > 1:
+                    raise ValueError("Ambiguous diagnosis review lineage")
+                if reviews:
+                    return self._codex_work_request_from_dict(reviews[0])
             if idempotency_key:
                 previous = next(
                     (item for item in requests if item.get("idempotency_key") == idempotency_key),
                     None,
                 )
                 if previous:
+                    if diagnosis_request_id and previous.get("payload", {}).get("diagnosis_request_id") != diagnosis_request_id:
+                        raise ValueError("Idempotency key belongs to a different diagnosis review")
                     return self._codex_work_request_from_dict(previous)
             request = CodexWorkRequest(
                 request_id=str(uuid4()),
@@ -511,6 +1302,12 @@ class WorkflowController:
             matching = next((item for item in requests if item.get("request_id") == request_id), None)
             if matching is None:
                 raise ValueError(f"Unknown Codex work request: {request_id}")
+            if matching.get("payload", {}).get("diagnosis_request_id"):
+                projection = self._review_origin_route(
+                    project_name, self._codex_work_request_from_dict(matching)
+                )
+                if projection.outcome != "actionable":
+                    raise ValueError(f"Diagnosis review is {projection.outcome}; do not replay it")
             now = datetime.now(timezone.utc)
             claim_expires_at = str(matching.get("claim_expires_at", ""))
             stale_claim = False
@@ -807,8 +1604,17 @@ class WorkflowController:
                 raise ValueError("PM continuation requires an operator answer")
 
     def next_action(self, project_name: str) -> WorkflowDecision:
+        # Read queue, canonical state and terminal projections in one transaction.
+        # This is a derived view: retries/crashes require no repair writes.
+        with project_lock(project_name):
+            return self._next_action_locked(project_name)
+
+    def _next_action_locked(self, project_name: str) -> WorkflowDecision:
         from workspace import (
+            NEEDS_INSPECTION,
+            WORKER_INFRASTRUCTURE_FAILURE,
             active_approvals,
+            list_implementation_runs,
             load_requirement_document,
             load_task_document,
             orchestrator_recommendation,
@@ -830,6 +1636,50 @@ class WorkflowController:
             project_name,
             statuses=("READY_FOR_CODEX", "CLAIMED_BY_CODEX"),
         )
+        actionable_queue = []
+        for request in queued:
+            if request.payload.get("diagnosis_request_id"):
+                projection = self._review_origin_route(project_name, request)
+                if projection.outcome in {"consumed", "satisfied", "superseded"}:
+                    continue
+                if projection.outcome == "ambiguous":
+                    return WorkflowDecision(
+                        project_name=project_name, next_action="Inspect queued diagnosis review lineage.",
+                        next_role="Product Director", why=projection.reason,
+                        context={"request_id": request.request_id, "lineage_outcome": "ambiguous"},
+                    )
+            actionable_queue.append(request)
+        queued = actionable_queue
+        claimed_requirement_ids = {
+            item.requirement_id
+            for item in queued
+            if item.status == "CLAIMED_BY_CODEX" and item.requirement_id
+        }
+        inspection_runs = sorted(
+            (
+                run for run in list_implementation_runs(project_name)
+                if run.status in {NEEDS_INSPECTION, WORKER_INFRASTRUCTURE_FAILURE}
+                and run.requirement_id in claimed_requirement_ids
+            ),
+            key=lambda run: (run.created_at, run.run_id),
+        )
+        if inspection_runs:
+            run = inspection_runs[0]
+            return WorkflowDecision(
+                project_name=project_name,
+                next_action=f"Inspect managed implementation run {run.run_id} before any replay.",
+                next_role="Engineer",
+                why=(
+                    f"{run.requirement_id} is paused at {run.status}; {getattr(run, 'last_safe_error', '')} The claimed queue item "
+                    "must not be reported as actively implementing until this ambiguity is resolved."
+                ),
+                context={
+                    "run_id": run.run_id,
+                    "requirement_id": run.requirement_id,
+                    "safe_category": run.safe_category,
+                    "safe_code": run.safe_code,
+                },
+            )
         if queued:
             claimed = sorted(
                 (item for item in queued if item.status == "CLAIMED_BY_CODEX"),
@@ -923,8 +1773,40 @@ class WorkflowController:
                 key=lambda item: (item.resolved_at, item.request_id),
                 reverse=True,
             )
-            if routed:
-                request = routed[0]
+            for request in routed:
+                projection = self._diagnosis_route(project_name, request)
+                if projection.outcome in {"consumed", "satisfied", "superseded"}:
+                    continue
+                if projection.outcome == "ambiguous":
+                    return WorkflowDecision(
+                        project_name=project_name,
+                        next_action=f"Inspect terminal lineage for diagnosis {request.diagnosis_id}.",
+                        next_role="Product Director",
+                        why=projection.reason,
+                        context={"request_id": request.request_id,
+                                 "diagnosis_id": request.diagnosis_id,
+                                 "lineage_outcome": "ambiguous"},
+                    )
+                reviews = [item for item in self.list_codex_work_requests(project_name)
+                           if item.payload.get("diagnosis_request_id") == request.request_id]
+                if len(reviews) > 1:
+                    return WorkflowDecision(
+                        project_name=project_name, next_action="Inspect ambiguous diagnosis review identities.",
+                        next_role="Product Director", why="Multiple reviews reference one exact diagnosis request.",
+                    )
+                if reviews and reviews[0].status == "COMPLETED":
+                    review = reviews[0]
+                    if self._review_origin_route(project_name, review).outcome == "ambiguous":
+                        return WorkflowDecision(
+                            project_name=project_name, next_action="Inspect conflicting diagnosis review lineage.",
+                            next_role="Product Director", why="Completed review does not match its exact origin.",
+                        )
+                    return WorkflowDecision(
+                        project_name=project_name,
+                        next_action=f"Review completed specialist result {review.request_id} through PM.",
+                        next_role="PM", why="The exact specialist review is consumed; product disposition remains unresolved.",
+                        context={"request_id": review.request_id, "diagnosis_id": request.diagnosis_id},
+                    )
                 return WorkflowDecision(
                     project_name=project_name,
                     next_action=(
@@ -978,6 +1860,45 @@ class WorkflowController:
             next_role=recommendation.next_role,
             why=recommendation.why,
             blocking_approval_ids=tuple(item.approval_id for item in approvals),
+        )
+
+    def _review_origin_route(self, project_name: str, review: CodexWorkRequest):
+        from control_plane.terminal_lineage import DiagnosisRoute
+
+        sources = [item for item in self.list_codex_work_requests(project_name)
+                   if item.request_id == review.payload.get("diagnosis_request_id")]
+        if len(sources) != 1:
+            return DiagnosisRoute("ambiguous", "Review origin is missing or multiply matching.")
+        source = sources[0]
+        if (source.request_kind != "os_learning_diagnosis" or source.status != "COMPLETED"
+                or review.requested_role != source.recommended_next_role.lower().replace(" ", "_")
+                or any(review.payload.get(key) != value for key, value in {
+                    "diagnosis_id": source.diagnosis_id,
+                    "signal_id": source.payload.get("signal_id", ""),
+                    "capability_id": source.payload.get("capability_id", ""),
+                    "namespace": source.payload.get("namespace", "operational"),
+                }.items())):
+            return DiagnosisRoute("ambiguous", "Review identity does not match its completed origin.")
+        return self._diagnosis_route(project_name, source)
+
+    def _diagnosis_route(self, project_name: str, request: CodexWorkRequest):
+        from system_learning import SystemLearningStore
+        from control_plane.terminal_lineage import DiagnosisRoute, diagnosis_route
+
+        namespace = str(request.payload.get("namespace") or "operational")
+        origins = [item for item in self.list_codex_work_requests(project_name)
+                   if item.request_kind == "os_learning_diagnosis" and item.status == "COMPLETED"
+                   and item.diagnosis_id == request.diagnosis_id
+                   and str(item.payload.get("namespace") or "operational") == namespace]
+        if len(origins) != 1:
+            return DiagnosisRoute("ambiguous", "Diagnosis has missing or multiple completed origins.")
+        store = SystemLearningStore(
+            project_name, namespace=str(request.payload.get("namespace") or "operational")
+        )
+        return diagnosis_route(
+            request, signals=store._read(
+                "audit_seeds" if request.payload.get("opportunity_provenance") == "audit_seed" else "signals"
+            ), diagnoses=store._read("diagnoses"), experiments=store._read("experiments"),
         )
 
     def _latest_blocked_run(self, project_name: str, requirement_id: str) -> dict[str, Any] | None:
@@ -2730,6 +3651,7 @@ class WorkflowController:
     ) -> WorkPacket:
         from workspace import (
             _load_implementation_runs,
+            _implementation_run_from_dict,
             implementation_entry_allowed,
             load_requirement_document,
             load_task_document,
@@ -2829,8 +3751,7 @@ class WorkflowController:
             ]
             if _requires_mockup_first(record):
                 packet_instructions.append(
-                    "Apply the mockup-first product gate: complete and render the mockup across core routes/states and desktop/mobile layouts, "
-                    "record a functionality-preservation map, and stop before application implementation until the Product Director explicitly approves the rendered mockup."
+                    "Apply the mockup-first product gate. If exact Product Director approval is absent, complete and render the mockup across core routes/states and desktop/mobile layouts, record a functionality-preservation map, and stop before application implementation. If exact approval is already recorded, preserve the approved artifacts as the implementation contract."
                 )
             lease_token = secrets.token_urlsafe(32)
             verifier_salt = secrets.token_hex(16)
@@ -2864,6 +3785,34 @@ class WorkflowController:
                 "lease_verifier_salt": verifier_salt,
                 "lease_verifier": _lease_verifier(lease_token, verifier_salt),
             }
+            try:
+                from context_engine import build_implementation_context_package
+
+                context_package = build_implementation_context_package(
+                    project_name,
+                    requirement=dict(packet.requirement),
+                    tasks=(dict(item) for item in packet.tasks),
+                    run_id=packet.run_id,
+                    executor=executor,
+                    work_request_id=str((managed_request or {}).get("request_id", "")),
+                )
+                payload.update(
+                    {
+                        "context_package_status": "available",
+                        "context_package_id": context_package.package_id,
+                        "context_package_reason": "",
+                    }
+                )
+            except Exception as exc:
+                payload.update(
+                    {
+                        "context_package_status": "unavailable",
+                        "context_package_id": "",
+                        "context_package_reason": (
+                            f"{type(exc).__name__}: {str(exc)}"[:500]
+                        ),
+                    }
+                )
             payload.pop("lease_token", None)
             runs.append(payload)
             atomic_write_json(store_path, runs)
@@ -2878,6 +3827,170 @@ class WorkflowController:
             },
         )
         return packet
+
+    def inspect_known_defect_recovery(self, project_name: str, run_id: str) -> dict[str, Any]:
+        """Classify one exact historical terminal run without mutating it."""
+        history = read_history(project_name, limit=1_000_000)
+        claimed = next(
+            (item for item in history if item.get("event_type") == "implementation_claimed" and item.get("run_id") == run_id),
+            None,
+        )
+        evidence = next(
+            (item for item in history if item.get("event_type") == "implementation_evidence_recorded" and item.get("run_id") == run_id),
+            None,
+        )
+        requirement_id = str((claimed or evidence or {}).get("requirement_id", ""))
+        result = {
+            "run_id": run_id,
+            "requirement_id": requirement_id,
+            "policy_version": _KNOWN_DEFECT_POLICY_VERSION,
+            "eligible": False,
+            "reason_code": "INSUFFICIENT_EVIDENCE",
+            "safe_summary": "Historical recovery is not eligible.",
+        }
+        if claimed is None or evidence is None or not requirement_id:
+            return result
+        if evidence.get("status") != "FAILED":
+            return result | {"reason_code": "NOT_FAILED", "safe_summary": "Only a failed historical run can be inspected."}
+        if str(evidence.get("summary", "")).strip() != "Codex exited with code 2.":
+            return result | {"reason_code": "NOT_ALLOWLISTED_DEFECT", "safe_summary": "The terminal evidence is not an allowlisted code-2 misclassification."}
+        if any(evidence.get(key) for key in ("files_changed", "tests", "completed_task_numbers")):
+            return result | {"reason_code": "SUBSTANTIVE_OUTCOME_PRESENT", "safe_summary": "The run contains substantive outcome evidence and cannot be replayed."}
+
+        stored_run = next(
+            (
+                item for item in load_json(
+                    control_data_dir(project_name) / "interactive_runs.json", []
+                )
+                if item.get("run_id") == run_id
+            ),
+            None,
+        )
+        if not isinstance(stored_run, dict):
+            return result | {
+                "reason_code": "MISSING_SOURCE_LINEAGE",
+                "safe_summary": "The historical run has no immutable source snapshot for exact recovery.",
+            }
+        requirement_snapshot = stored_run.get("requirement")
+        task_snapshots = stored_run.get("tasks")
+        if not isinstance(requirement_snapshot, dict) or not isinstance(task_snapshots, list):
+            return result | {
+                "reason_code": "MISSING_SOURCE_LINEAGE",
+                "safe_summary": "The historical run source snapshot is incomplete.",
+            }
+        if str(requirement_snapshot.get("id", "")) != requirement_id:
+            return result | {
+                "reason_code": "LINEAGE_MISMATCH",
+                "safe_summary": "The historical run requirement lineage does not match its terminal evidence.",
+            }
+
+        from workspace import load_requirement_document
+
+        record = next(
+            (item for item in load_requirement_document(project_name).all_requirements if item.id == requirement_id),
+            None,
+        )
+        if record is None:
+            return result | {"reason_code": "MISSING_REQUIREMENT", "safe_summary": "The historical requirement no longer exists."}
+        if record.status == "DONE":
+            return result | {
+                "reason_code": "COMPLETED_PRODUCT_OUTCOME",
+                "safe_summary": "The requirement was completed by later governed work; supersession would duplicate a completed outcome.",
+            }
+        if record.status not in {"NEW", "IN_PROGRESS"}:
+            return result | {"reason_code": "REQUIREMENT_NOT_ACTIVE", "safe_summary": "The requirement is not eligible for implementation."}
+        return result | {
+            "eligible": True,
+            "reason_code": "ELIGIBLE_ALLOWLISTED_CODE2",
+            "safe_summary": "The exact code-2 run has no substantive outcome and may be superseded through normal queue authority.",
+            "historical_requirement_sha256": _stable_json_sha256(requirement_snapshot),
+            "historical_tasks_sha256": _stable_json_sha256(task_snapshots),
+            "requirements_sha256": sha256_file(project_path(project_name) / "product" / "requirements.md"),
+            "tasks_sha256": sha256_file(project_path(project_name) / "product" / "tasks.md"),
+        }
+
+    def describe_known_defect_recovery(self, project_name: str, run_id: str) -> dict[str, Any]:
+        """Build an exact, source-bound descriptor for one allowlisted recovery."""
+        inspection = self.inspect_known_defect_recovery(project_name, run_id)
+        if not inspection["eligible"]:
+            raise ValueError(str(inspection["safe_summary"]))
+        payload = {
+            "action": "recover_known_defect",
+            "project_name": project_name,
+            "run_id": run_id,
+            "requirement_id": str(inspection["requirement_id"]),
+            "policy_version": _KNOWN_DEFECT_POLICY_VERSION,
+            "retry_identity": f"known-defect:{run_id}:{_KNOWN_DEFECT_POLICY_VERSION}",
+            "historical_requirement_sha256": str(inspection["historical_requirement_sha256"]),
+            "historical_tasks_sha256": str(inspection["historical_tasks_sha256"]),
+            "requirements_sha256": str(inspection["requirements_sha256"]),
+            "tasks_sha256": str(inspection["tasks_sha256"]),
+        }
+        return payload | {"sealed_payload_sha256": _stable_json_sha256(payload)}
+
+    def recover_known_defect(
+        self, project_name: str, run_id: str, *, authorization_event_id: str,
+        expected_seal: str, actor: str
+    ) -> CodexWorkRequest:
+        """Append supersession history and create a fresh request through normal paths."""
+        descriptor = self.describe_known_defect_recovery(project_name, run_id)
+        seal = str(descriptor["sealed_payload_sha256"])
+        if not expected_seal or not secrets.compare_digest(expected_seal, seal):
+            raise ValueError("Known-defect recovery authorization is stale or mismatched")
+        if actor.strip().casefold().replace(" ", "-") != "product-director":
+            raise ValueError("Known-defect recovery requires the Product Director actor")
+        authorization = next(
+            (
+                item for item in read_history(project_name, limit=1_000_000)
+                if item.get("event_id") == authorization_event_id
+                and item.get("event_type") == "known_defect_recovery_authorized"
+                and str(item.get("actor", "")).strip().casefold().replace(" ", "-") == "product-director"
+                and item.get("run_id") == run_id
+                and item.get("policy_version") == _KNOWN_DEFECT_POLICY_VERSION
+                and item.get("sealed_payload_sha256") == seal
+            ),
+            None,
+        )
+        if authorization is None:
+            raise ValueError("Known-defect recovery requires exact Product Director authorization")
+        from workspace import load_task_document
+
+        requirement_id = str(descriptor["requirement_id"])
+        task_numbers = [
+            task.number for task in load_task_document(project_name).tasks
+            if requirement_id in task.requirements and task.status in {"TODO", "IN_PROGRESS"}
+        ]
+        if not task_numbers:
+            raise ValueError("Known-defect recovery has no unfinished linked tasks")
+        request = self.create_codex_work_request(
+            project_name,
+            f"Retry {requirement_id} after governed supersession of historical run {run_id}.",
+            requested_by=actor,
+            source="known-defect-recovery",
+            requested_role="engineer",
+            requirement_id=requirement_id,
+            idempotency_key=f"known-defect-recovery:{run_id}:{authorization_event_id}",
+            request_kind="implementation",
+            payload={
+                "task_numbers": task_numbers,
+                "retry_authorization_id": authorization_event_id,
+                "retry_identity": str(descriptor["retry_identity"]),
+            },
+        )
+        supersession_key = f"known-defect-supersession:{run_id}:{authorization_event_id}"
+        if not any(
+            item.get("idempotency_key") == supersession_key
+            for item in read_history(project_name, limit=1_000_000)
+        ):
+            append_history(project_name, {
+                "event_id": str(uuid4()), "event_type": "implementation_known_defect_superseded",
+                "actor": actor, "run_id": run_id, "requirement_id": requirement_id,
+                "replacement_request_id": request.request_id, "authorization_event_id": authorization_event_id,
+                "policy_version": _KNOWN_DEFECT_POLICY_VERSION,
+                "recovery_seal": seal,
+                "idempotency_key": supersession_key,
+            })
+        return request
 
     def describe_implementation_lease_recovery(self, project_name: str, run_id: str) -> dict[str, Any]:
         """Seal a recovery decision without exposing any lease credential."""
@@ -2911,6 +4024,435 @@ class WorkflowController:
                 "source_state": source_state,
             },
         ).model_dump(mode="json")
+
+    def _verified_reset_resume_snapshot(
+        self, project_name: str, run_id: str
+    ) -> dict[str, Any]:
+        """Return the exact safe state eligible for a Product Director reset resume."""
+        from executor_continuity import CODEX_USAGE_LIMIT, WAITING_FOR_EXECUTOR
+        from workspace import _resume_state_is_safe, list_implementation_runs
+
+        run = next(
+            (item for item in list_implementation_runs(project_name) if item.run_id == run_id),
+            None,
+        )
+        if run is None or run.project_name != project_name:
+            raise ValueError("Verified-reset resume target is outside the registered project")
+        if run.status != WAITING_FOR_EXECUTOR:
+            raise ValueError("Only a waiting managed implementation can use verified-reset resume")
+        if run.wait_reason_code != CODEX_USAGE_LIMIT:
+            raise ValueError("Verified-reset resume requires a supported Codex usage-limit wait")
+        # WAITING_FOR_EXECUTOR intentionally retains the prior attempt's
+        # launch_state for audit.  Live ownership is represented by a PID;
+        # rejecting the historical OWNED marker would make every mid-attempt
+        # quota wait permanently ineligible.
+        if run.worker_pid is not None:
+            raise ValueError("Waiting implementation still has live worker ownership")
+        if run.safe_code == "CODEX_REJECTION_AMBIGUOUS" or run.safe_category == "needs_inspection":
+            raise ValueError("Ambiguous executor outcomes cannot use verified-reset resume")
+
+        request_store = control_data_dir(project_name) / "codex_work_requests.json"
+        request = next(
+            (
+                item
+                for item in load_json(request_store, [])
+                if item.get("request_id") == run.queue_request_id
+            ),
+            None,
+        )
+        if request is None or request.get("request_kind") != "implementation":
+            raise ValueError("Waiting run has no authoritative implementation request")
+        if request.get("status") != "CLAIMED_BY_CODEX":
+            raise ValueError("Waiting implementation request is not actively claimed")
+        if request.get("implementation_run_id") != run_id:
+            raise ValueError("Managed request and waiting-run linkage disagree")
+        if request.get("requirement_id") != run.requirement_id:
+            raise ValueError("Managed request requirement lineage disagrees")
+        payload = request.get("payload", {}) if isinstance(request.get("payload"), dict) else {}
+        proposal_id = str(payload.get("authorization_proposal_id", ""))
+        proposal_revision = int(payload.get("authorization_proposal_revision", 0) or 0)
+        expected_authorization = (
+            f"{proposal_id}:{proposal_revision}"
+            if proposal_id and proposal_revision > 0
+            else str(request["request_id"])
+        )
+        if run.authorization_id != expected_authorization:
+            raise ValueError("Waiting run authorization lineage is stale")
+
+        root = project_path(project_name)
+        source_state = {
+            "requirements": sha256_file(root / "product" / "requirements.md"),
+            "tasks": sha256_file(root / "product" / "tasks.md"),
+        }
+        if run.source_requirements_sha256 != source_state["requirements"]:
+            raise ValueError("Waiting run requirement source is stale")
+        if run.source_tasks_sha256 != source_state["tasks"]:
+            raise ValueError("Waiting run task source is stale")
+        if not _resume_state_is_safe(asdict(run)):
+            raise ValueError("Waiting run requirement or task fingerprints are stale")
+
+        task_numbers = tuple(sorted(int(item) for item in payload.get("task_numbers", [])))
+        fingerprint_numbers = tuple(
+            sorted(int(item) for item in (run.task_fingerprints or {}).keys())
+        )
+        if not task_numbers or task_numbers != fingerprint_numbers:
+            raise ValueError("Waiting run task scope disagrees with its approved request")
+        active_states = {"QUEUED", "RUNNING", WAITING_FOR_EXECUTOR, "NEEDS_INSPECTION"}
+        competing = [
+            item
+            for item in list_implementation_runs(project_name)
+            if item.run_id != run_id
+            and item.requirement_id == run.requirement_id
+            and item.status in active_states
+        ]
+        if competing:
+            raise ValueError("Another logical implementation run already owns this requirement")
+        return {
+            "run_id": run_id,
+            "project_name": project_name,
+            "requirement_id": run.requirement_id,
+            "queue_request_id": run.queue_request_id,
+            "authorization_id": run.authorization_id,
+            "attempt_id": run.attempt_id,
+            "attempt_version": run.attempt_version,
+            "retry_after": run.retry_after,
+            "launch_state": run.launch_state,
+            "task_numbers": list(task_numbers),
+            "requirement_fingerprint": run.requirement_fingerprint,
+            "task_fingerprints": dict(run.task_fingerprints or {}),
+            "source_state": source_state,
+        }
+
+    def describe_verified_reset_resume(
+        self, project_name: str, run_id: str
+    ) -> dict[str, Any]:
+        """Seal one exact early resume without reading or consuming a reset credit."""
+        snapshot = self._verified_reset_resume_snapshot(project_name, run_id)
+        return build_action_descriptor(
+            project_name=project_name,
+            action_name="resume_waiting_implementation_after_verified_reset",
+            target_type="managed_implementation_run",
+            target_id=run_id,
+            target_revision=int(snapshot["attempt_version"]),
+            summary=(
+                "After a fresh supported availability check, atomically resume this exact "
+                "waiting managed implementation before its prior retry time."
+            ),
+            source_state=dict(snapshot["source_state"]),
+            actor_boundary="product-director-human",
+            idempotency_identity=f"verified-reset-resume:{project_name}:{run_id}",
+            sealed_payload=snapshot,
+        ).model_dump(mode="json")
+
+    def resume_waiting_implementation_after_verified_reset(
+        self,
+        project_name: str,
+        run_id: str,
+        *,
+        expected_seal: str,
+        actor: str,
+    ) -> dict[str, Any]:
+        """Verify live availability, converge one transaction, and launch via the existing CAS."""
+        from executor_continuity import CodexAppServerClient, CodexAppServerError
+        from workspace import (
+            _implementation_run_from_dict,
+            _load_implementation_runs,
+            _resume_state_is_safe,
+            _save_implementation_runs,
+            launch_scheduled_implementation,
+            next_event,
+        )
+
+        clean_actor = actor.strip()
+        if not clean_actor:
+            raise ValueError("Verified-reset resume requires an explicit human actor label")
+        if not expected_seal.strip():
+            raise ValueError("Verified-reset resume requires the exact action seal")
+        history_key = f"verified-reset-resume:{project_name}:{run_id}:{expected_seal}"
+        transaction_store = control_data_dir(project_name) / "verified_reset_resume_transactions.json"
+        prior = next(
+            (item for item in read_history(project_name, limit=1_000_000) if item.get("idempotency_key") == history_key),
+            None,
+        )
+        if prior is not None:
+            with project_lock(project_name):
+                transactions = load_json(transaction_store, [])
+                prepared = next(
+                    (
+                        item
+                        for item in transactions
+                        if item.get("sealed_payload_sha256") == expected_seal
+                    ),
+                    None,
+                )
+                if prepared is not None and prepared.get("status") != "COMMITTED":
+                    prepared.update(
+                        {
+                            "status": "COMMITTED",
+                            "committed_at": utc_now(),
+                        }
+                    )
+                    atomic_write_json(transaction_store, transactions)
+                raw_runs = _load_implementation_runs(project_name)
+                current_raw = next(
+                    (item for item in raw_runs if item.get("run_id") == run_id),
+                    None,
+                )
+                if current_raw is None:
+                    raise ValueError("Verified-reset resume history has no matching run")
+            return {
+                **asdict(_implementation_run_from_dict(current_raw)),
+                "verified_reset_result": "IDEMPOTENT_REPLAY",
+            }
+
+        # Recover a crash after the run transition but before history/journal
+        # convergence.  The approval seal and run event are the exact replay
+        # identity; a merely PREPARED transaction never authorizes a launch.
+        transactions = load_json(transaction_store, [])
+        prepared = next(
+            (item for item in transactions if item.get("sealed_payload_sha256") == expected_seal),
+            None,
+        )
+        if prepared is not None:
+            with project_lock(project_name):
+                raw_runs = _load_implementation_runs(project_name)
+                matching = next((item for item in raw_runs if item.get("run_id") == run_id), None)
+                resume_event = next(
+                    (
+                        item
+                        for item in (matching or {}).get("events", [])
+                        if item.get("event") == "verified_reset_resume_claimed"
+                        and item.get("approval_seal") == expected_seal
+                    ),
+                    None,
+                )
+                if matching is not None and resume_event is not None:
+                    history = read_history(project_name, limit=1_000_000)
+                    if not any(item.get("idempotency_key") == history_key for item in history):
+                        append_history_locked(
+                            project_name,
+                            {
+                                "event_id": str(uuid4()),
+                                "event_type": "verified_reset_implementation_resumed",
+                                "actor": clean_actor,
+                                "run_id": run_id,
+                                "requirement_id": str(matching.get("requirement_id", "")),
+                                "request_id": str(matching.get("queue_request_id", "")),
+                                "attempt_id": str(matching.get("attempt_id", "")),
+                                "approval_seal": expected_seal,
+                                "availability_observed_at": str(matching.get("observed_at", "")),
+                                "idempotency_key": history_key,
+                            },
+                        )
+                    prepared.update(
+                        {
+                            "status": "COMMITTED",
+                            "attempt_id": str(matching.get("attempt_id", "")),
+                            "committed_at": utc_now(),
+                        }
+                    )
+                    atomic_write_json(transaction_store, transactions)
+                    recovered = _implementation_run_from_dict(matching)
+                else:
+                    recovered = None
+            if recovered is not None:
+                if recovered.status == "QUEUED":
+                    recovered = launch_scheduled_implementation(recovered.run_id)
+                return {**asdict(recovered), "verified_reset_result": "IDEMPOTENT_REPLAY"}
+
+        descriptor = self.describe_verified_reset_resume(project_name, run_id)
+        if not secrets.compare_digest(expected_seal, descriptor["sealed_payload_sha256"]):
+            raise ValueError("Verified-reset resume seal is stale or mismatched")
+        try:
+            availability = CodexAppServerClient().availability()
+        except (CodexAppServerError, FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("Fresh supported Codex availability could not be confirmed") from exc
+        if (
+            not availability.available
+            or availability.rate_limit_reached
+            or availability.blocking_windows
+        ):
+            raise ValueError("Codex availability still has a blocking usage window")
+
+        approved_snapshot = self._verified_reset_resume_snapshot(project_name, run_id)
+        current_descriptor = self.describe_verified_reset_resume(project_name, run_id)
+        if not secrets.compare_digest(expected_seal, current_descriptor["sealed_payload_sha256"]):
+            raise ValueError("Verified-reset resume state changed after approval")
+        launched_by_this_call = False
+        with project_lock(project_name):
+            prior = next(
+                (item for item in read_history(project_name, limit=1_000_000) if item.get("idempotency_key") == history_key),
+                None,
+            )
+            if prior is not None:
+                raw_runs = _load_implementation_runs(project_name)
+                current_raw = next(item for item in raw_runs if item.get("run_id") == run_id)
+                return {
+                    **asdict(_implementation_run_from_dict(current_raw)),
+                    "verified_reset_result": "IDEMPOTENT_REPLAY",
+                }
+            raw_runs = _load_implementation_runs(project_name)
+            matching = next((item for item in raw_runs if item.get("run_id") == run_id), None)
+            if matching is None or not _resume_state_is_safe(matching):
+                raise ValueError("Waiting run failed locked lineage revalidation")
+            if str(matching.get("status", "")) != "WAITING_FOR_EXECUTOR":
+                raise ValueError("Waiting run state changed after approval")
+            if matching.get("worker_pid") is not None:
+                raise ValueError("Waiting run acquired worker ownership during approval")
+            exact_fields = (
+                "requirement_id",
+                "queue_request_id",
+                "authorization_id",
+                "attempt_id",
+                "attempt_version",
+                "retry_after",
+                "launch_state",
+                "requirement_fingerprint",
+            )
+            if any(matching.get(key) != approved_snapshot.get(key) for key in exact_fields):
+                raise ValueError("Waiting run identity changed after approval")
+            if dict(matching.get("task_fingerprints", {})) != dict(
+                approved_snapshot.get("task_fingerprints", {})
+            ):
+                raise ValueError("Waiting run task fingerprints changed after approval")
+            root = project_path(project_name)
+            locked_source_state = {
+                "requirements": sha256_file(root / "product" / "requirements.md"),
+                "tasks": sha256_file(root / "product" / "tasks.md"),
+            }
+            if locked_source_state != dict(approved_snapshot.get("source_state", {})):
+                raise ValueError("Canonical source changed after approval")
+            requests = load_json(
+                control_data_dir(project_name) / "codex_work_requests.json", []
+            )
+            request = next(
+                (
+                    item
+                    for item in requests
+                    if item.get("request_id") == matching.get("queue_request_id")
+                ),
+                None,
+            )
+            if (
+                request is None
+                or request.get("status") != "CLAIMED_BY_CODEX"
+                or request.get("implementation_run_id") != run_id
+                or request.get("requirement_id") != matching.get("requirement_id")
+            ):
+                raise ValueError("Managed request ownership changed after approval")
+            active_states = {"QUEUED", "RUNNING", "WAITING_FOR_EXECUTOR", "NEEDS_INSPECTION"}
+            if any(
+                item.get("run_id") != run_id
+                and item.get("requirement_id") == matching.get("requirement_id")
+                and item.get("status") in active_states
+                for item in raw_runs
+            ):
+                raise ValueError("Another logical implementation run acquired ownership")
+
+            transactions = load_json(transaction_store, [])
+            transaction = next(
+                (item for item in transactions if item.get("sealed_payload_sha256") == expected_seal),
+                None,
+            )
+            if transaction is None:
+                transaction = {
+                    "transaction_id": str(uuid4()),
+                    "run_id": run_id,
+                    "project_name": project_name,
+                    "requirement_id": str(matching.get("requirement_id", "")),
+                    "queue_request_id": str(matching.get("queue_request_id", "")),
+                    "sealed_payload_sha256": expected_seal,
+                    "status": "PREPARED",
+                    "prepared_at": utc_now(),
+                    "source_state": dict(current_descriptor["source_state"]),
+                }
+                transactions.append(transaction)
+                atomic_write_json(transaction_store, transactions)
+
+            now = datetime.now(timezone.utc).isoformat()
+            attempt_id = str(uuid4())
+            authorization_expires = str(matching.get("authorization_expires_at", ""))
+            try:
+                authorization_expired = bool(
+                    authorization_expires
+                    and datetime.fromisoformat(authorization_expires) <= datetime.now(timezone.utc)
+                )
+            except ValueError:
+                authorization_expired = True
+            matching.update(
+                {
+                    "status": "QUEUED",
+                    "attempt_id": attempt_id,
+                    "attempt_version": int(matching.get("attempt_version", 0) or 0) + 1,
+                    "attempt_started_at": now,
+                    "heartbeat_at": now,
+                    "launch_state": "SCHEDULED",
+                    "wait_reason": "",
+                    "wait_reason_code": "",
+                    "retry_after": "",
+                    "error": "",
+                    "retry_check_count": 0,
+                    "controller_run_id": "" if authorization_expired else matching.get("controller_run_id", ""),
+                    "authorization_mode": (
+                        "sealed_lineage_reacquire"
+                        if authorization_expired
+                        else matching.get("authorization_mode", "")
+                    ),
+                    "availability": {
+                        "available": True,
+                        "blocking_windows": [],
+                        "observed_at": availability.observed_at,
+                        "source": "codex_app_server",
+                    },
+                    "observed_at": availability.observed_at,
+                    "app_server_status": "healthy",
+                    "safe_category": "executor_available",
+                    "safe_code": "CODEX_AVAILABLE",
+                    "evidence_source": "verified_reset_approval",
+                    "gate_outcome": "VERIFIED_RESET_RESUME_CLAIMED",
+                    "last_safe_error": "Verified availability allowed an approved early resume.",
+                }
+            )
+            matching["events"] = next_event(
+                matching.get("events", []),
+                "verified_reset_resume_claimed",
+                attempt_id=attempt_id,
+                approval_seal=expected_seal,
+            )
+            _save_implementation_runs(raw_runs, project_name)
+            append_history_locked(
+                project_name,
+                {
+                    "event_id": str(uuid4()),
+                    "event_type": "verified_reset_implementation_resumed",
+                    "actor": clean_actor,
+                    "run_id": run_id,
+                    "requirement_id": str(matching.get("requirement_id", "")),
+                    "request_id": str(matching.get("queue_request_id", "")),
+                    "attempt_id": attempt_id,
+                    "approval_seal": expected_seal,
+                    "availability_observed_at": availability.observed_at,
+                    "idempotency_key": history_key,
+                },
+            )
+            transaction.update(
+                {
+                    "status": "COMMITTED",
+                    "attempt_id": attempt_id,
+                    "committed_at": utc_now(),
+                }
+            )
+            atomic_write_json(transaction_store, transactions)
+            queued = _implementation_run_from_dict(matching)
+            launched_by_this_call = True
+
+        launched = launch_scheduled_implementation(queued.run_id)
+        return {
+            **asdict(launched),
+            "verified_reset_result": (
+                "LAUNCH_REQUESTED" if launched_by_this_call else "IDEMPOTENT_REPLAY"
+            ),
+        }
 
     def prepare_implementation_lease_recovery_chat_fallback(
         self,
@@ -3253,6 +4795,386 @@ class WorkflowController:
             )
         return asdict(launched)
 
+    def reconcile_expired_interactive_unavailability(
+        self,
+        project_name: str,
+        *,
+        availability: Any | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Move an expired direct claim into managed waiting on supported evidence.
+
+        A live interactive claim is never pre-empted.  Once its authority has
+        expired, an exact claimed implementation request may be handed to the
+        existing managed continuity path only when supported Codex availability
+        reports exhaustion (or the supported App Server itself is temporarily
+        unavailable).  Available or ambiguous executor state remains fail-closed.
+        """
+        from executor_continuity import (
+            CODEX_APP_SERVER_UNAVAILABLE,
+            CODEX_USAGE_LIMIT,
+            CodexAppServerClient,
+            CodexAppServerError,
+            WAITING_FOR_EXECUTOR,
+        )
+        from workspace import (
+            _load_implementation_runs,
+            implementation_entry_allowed,
+            load_requirement_document,
+            load_task_document,
+            register_controller_implementation_run,
+        )
+
+        observed_now = now or datetime.now(timezone.utc)
+        interactive_store = control_data_dir(project_name) / "interactive_runs.json"
+        request_store = control_data_dir(project_name) / "codex_work_requests.json"
+
+        def expired(value: object) -> bool:
+            try:
+                return datetime.fromisoformat(str(value)) <= observed_now
+            except (TypeError, ValueError):
+                return False
+
+        with project_lock(project_name):
+            interactive = load_json(interactive_store, [])
+            requests = load_json(request_store, [])
+            candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
+            for request in reversed(requests):
+                if request.get("handoff_state") not in {
+                    "PREPARED_WAITING", "PREPARED_INSPECTION"
+                }:
+                    continue
+                direct_id = str(request.get("superseded_interactive_run_id", ""))
+                direct_run = next(
+                    (
+                        item for item in interactive
+                        if item.get("run_id") == direct_id
+                        and item.get("status") in {"CLAIMED", "REVOKED"}
+                    ),
+                    None,
+                )
+                if direct_run is not None:
+                    candidates.append((direct_run, request))
+            for direct_run in reversed(interactive):
+                if (
+                    direct_run.get("project_name") != project_name
+                    or direct_run.get("status") != "CLAIMED"
+                    or direct_run.get("evidence")
+                    or not expired(direct_run.get("expires_at", ""))
+                ):
+                    continue
+                requirement_id = str(direct_run.get("requirement_id", ""))
+                newer_active = any(
+                    item is not direct_run
+                    and item.get("requirement_id") == requirement_id
+                    and item.get("status") == "CLAIMED"
+                    and not expired(item.get("expires_at", ""))
+                    for item in interactive
+                )
+                if newer_active:
+                    continue
+                request = next(
+                    (
+                        item for item in reversed(requests)
+                        if item.get("request_kind") == "implementation"
+                        and item.get("requirement_id") == requirement_id
+                        and item.get("status") == "CLAIMED_BY_CODEX"
+                    ),
+                    None,
+                )
+                if request is not None:
+                    if not any(item[0] is direct_run for item in candidates):
+                        candidates.append((direct_run, request))
+                    break
+        if not candidates:
+            return {"state": "NO_EXPIRED_INTERACTIVE_IMPLEMENTATION"}
+
+        app_server_status = "healthy"
+        app_server_detail = ""
+        if availability is None:
+            try:
+                availability = CodexAppServerClient().availability(observed_at=observed_now)
+            except (
+                CodexAppServerError,
+                FileNotFoundError,
+                OSError,
+                subprocess.SubprocessError,
+            ) as exc:
+                app_server_status = "unavailable"
+                app_server_detail = " ".join(str(exc).split())[:480]
+        if availability is not None and availability.available:
+            direct_run, request = candidates[0]
+            requirement_id = str(direct_run.get("requirement_id", ""))
+            document = load_requirement_document(project_name)
+            record = next(
+                (item for item in document.all_requirements if item.id == requirement_id),
+                None,
+            )
+            if record is None or not implementation_entry_allowed(record):
+                return {"state": "CANONICAL_STATE_CHANGED", "controller_run_id": str(direct_run.get("run_id", ""))}
+            pending_tasks = sorted(
+                item.number for item in load_task_document(project_name).tasks
+                if requirement_id in item.requirements and item.status in {"TODO", "IN_PROGRESS"}
+            )
+            payload = request.get("payload", {}) if isinstance(request.get("payload"), dict) else {}
+            if sorted(int(item) for item in payload.get("task_numbers", [])) != pending_tasks:
+                return {"state": "CANONICAL_STATE_CHANGED", "controller_run_id": str(direct_run.get("run_id", ""))}
+            proposal_id = str(payload.get("authorization_proposal_id", ""))
+            proposal_revision = int(payload.get("authorization_proposal_revision", 0) or 0)
+            authorization_id = (
+                f"{proposal_id}:{proposal_revision}"
+                if proposal_id and proposal_revision > 0 else str(request.get("request_id", ""))
+            )
+            continuity_run_id = str(request.get("implementation_run_id", "")) or str(uuid4())
+            inspection_recorded = False
+            with project_lock(project_name):
+                interactive = load_json(interactive_store, [])
+                requests = load_json(request_store, [])
+                exact_direct = next(
+                    (
+                        item for item in interactive
+                        if item.get("run_id") == candidates[0][0].get("run_id")
+                    ),
+                    None,
+                )
+                exact_request = next(
+                    (item for item in requests if item.get("request_id") == request.get("request_id")),
+                    None,
+                )
+                if exact_direct is None or exact_request is None:
+                    return {"state": "CANONICAL_STATE_CHANGED"}
+                existing = next(
+                    (item for item in _load_implementation_runs(project_name) if item.get("run_id") == continuity_run_id),
+                    None,
+                )
+                if existing is None:
+                    if exact_direct.get("status") != "CLAIMED" or not expired(exact_direct.get("expires_at", "")):
+                        return {"state": "CANONICAL_STATE_CHANGED"}
+                    exact_request.update({
+                        "implementation_run_id": continuity_run_id,
+                        "managed_attempt_id": "",
+                        "handoff_state": "PREPARED_INSPECTION",
+                        "managed_executor": "managed_codex_exec",
+                        "handoff_actor": "execution-supervisor",
+                        "handoff_authorization_id": authorization_id,
+                        "superseded_interactive_run_id": str(exact_direct.get("run_id", "")),
+                    })
+                    atomic_write_json(request_store, requests)
+                    inspection = register_controller_implementation_run(
+                        project_name, record,
+                        queue_request_id=str(exact_request.get("request_id", "")),
+                        authorization_id=authorization_id,
+                        controller_run_id=str(exact_direct.get("run_id", "")),
+                        authorization_claimed_at=str(exact_direct.get("claimed_at", "")),
+                        authorization_expires_at=str(exact_direct.get("expires_at", "")),
+                        authorization_mode="expired_interactive_available_inspection",
+                        initial_inspection_reason=(
+                            "Executor availability returned after the direct authority expired; "
+                            "the prior attempt requires governed inspection before replay."
+                        ),
+                        initial_app_server_status="healthy",
+                        run_id=continuity_run_id,
+                        _lock_held=True,
+                    )
+                    inspection_recorded = True
+                elif str(existing.get("status", "")).upper() != "NEEDS_INSPECTION":
+                    return {"state": "CANONICAL_STATE_CHANGED"}
+                else:
+                    inspection = _implementation_run_from_dict(existing)
+                if exact_direct.get("status") == "CLAIMED":
+                    exact_direct["expiry_inspection_recorded_at"] = observed_now.isoformat()
+                    exact_direct["expiry_inspection_reason"] = "EXECUTOR_AVAILABLE_AFTER_LEASE_EXPIRY"
+                    exact_direct["availability_observed_at"] = str(availability.observed_at)
+                    exact_direct["status"] = "REVOKED"
+                    exact_direct["revoked_at"] = observed_now.isoformat()
+                    exact_direct["revocation_reason"] = "EXPIRED_INTERACTIVE_NEEDS_INSPECTION"
+                    exact_direct["replacement_continuity_run_id"] = inspection.run_id
+                    _discard_lease_verifier(exact_direct)
+                exact_request["handoff_state"] = "MANAGED_INSPECTION"
+                atomic_write_json(interactive_store, interactive)
+                atomic_write_json(request_store, requests)
+            if inspection_recorded:
+                append_history(
+                    project_name,
+                    {
+                        "event_id": str(uuid4()),
+                        "event_type": "expired_interactive_implementation_needs_inspection",
+                        "actor": "execution-supervisor",
+                        "requirement_id": str(candidates[0][0].get("requirement_id", "")),
+                        "request_id": str(candidates[0][1].get("request_id", "")),
+                        "run_id": str(direct_run.get("run_id", "")),
+                        "continuity_run_id": inspection.run_id,
+                        "reason_code": "EXECUTOR_AVAILABLE_AFTER_LEASE_EXPIRY",
+                        "idempotency_key": (
+                            f"expired-interactive-inspection:{project_name}:"
+                            f"{candidates[0][0].get('run_id', '')}"
+                        ),
+                    },
+                )
+            return {
+                "state": (
+                    "EXECUTOR_AVAILABLE_NEEDS_INSPECTION"
+                    if inspection_recorded
+                    else "ALREADY_NEEDS_INSPECTION"
+                ),
+                "controller_run_id": str(candidates[0][0].get("run_id", "")),
+                "request_id": str(candidates[0][1].get("request_id", "")),
+                "run_id": inspection.run_id,
+            }
+
+        direct_run, request = candidates[0]
+        requirement_id = str(direct_run.get("requirement_id", ""))
+        document = load_requirement_document(project_name)
+        record = next(
+            (item for item in document.all_requirements if item.id == requirement_id),
+            None,
+        )
+        if record is None or not implementation_entry_allowed(record):
+            return {
+                "state": "CANONICAL_STATE_CHANGED",
+                "controller_run_id": str(direct_run.get("run_id", "")),
+            }
+        pending_tasks = sorted(
+            item.number for item in load_task_document(project_name).tasks
+            if requirement_id in item.requirements and item.status in {"TODO", "IN_PROGRESS"}
+        )
+        payload = request.get("payload", {}) if isinstance(request.get("payload"), dict) else {}
+        requested_tasks = sorted(int(item) for item in payload.get("task_numbers", []))
+        if requested_tasks != pending_tasks:
+            return {
+                "state": "CANONICAL_STATE_CHANGED",
+                "controller_run_id": str(direct_run.get("run_id", "")),
+            }
+
+        reason = (
+            "Codex App Server is temporarily unavailable after an interactive implementation lease expired."
+            if availability is None
+            else "Codex usage is temporarily unavailable after an interactive implementation lease expired."
+        )
+        reason_code = CODEX_APP_SERVER_UNAVAILABLE if availability is None else CODEX_USAGE_LIMIT
+        proposal_id = str(payload.get("authorization_proposal_id", ""))
+        proposal_revision = int(payload.get("authorization_proposal_revision", 0) or 0)
+        authorization_id = (
+            f"{proposal_id}:{proposal_revision}"
+            if proposal_id and proposal_revision > 0
+            else str(request.get("request_id", ""))
+        )
+        continuity_run_id = str(request.get("implementation_run_id", "")) or str(uuid4())
+
+        with project_lock(project_name):
+            interactive = load_json(interactive_store, [])
+            requests = load_json(request_store, [])
+            exact_direct = next(
+                (item for item in interactive if item.get("run_id") == direct_run.get("run_id")),
+                None,
+            )
+            exact_request = next(
+                (item for item in requests if item.get("request_id") == request.get("request_id")),
+                None,
+            )
+            if exact_direct is None or exact_request is None:
+                return {"state": "CANONICAL_STATE_CHANGED"}
+            existing = next(
+                (
+                    item for item in _load_implementation_runs(project_name)
+                    if item.get("run_id") == continuity_run_id
+                ),
+                None,
+            )
+            if existing is not None and str(existing.get("status", "")).upper() == WAITING_FOR_EXECUTOR:
+                if exact_direct.get("status") == "CLAIMED":
+                    exact_direct.update({
+                        "status": "REVOKED",
+                        "revoked_at": observed_now.isoformat(),
+                        "revocation_reason": "EXPIRED_INTERACTIVE_EXECUTOR_UNAVAILABLE",
+                        "replacement_continuity_run_id": continuity_run_id,
+                    })
+                    _discard_lease_verifier(exact_direct)
+                exact_request["handoff_state"] = "MANAGED_WAITING"
+                atomic_write_json(interactive_store, interactive)
+                atomic_write_json(request_store, requests)
+                return {
+                    "state": "ALREADY_WAITING",
+                    "run_id": continuity_run_id,
+                    "controller_run_id": str(exact_direct.get("run_id", "")),
+                }
+            if (
+                exact_direct.get("status") not in {"CLAIMED", "REVOKED"}
+                or (exact_direct.get("status") == "CLAIMED" and not expired(exact_direct.get("expires_at", "")))
+                or exact_request.get("status") != "CLAIMED_BY_CODEX"
+                or exact_request.get("requirement_id") != requirement_id
+            ):
+                return {"state": "CANONICAL_STATE_CHANGED"}
+
+            exact_request.update(
+                {
+                    "implementation_run_id": continuity_run_id,
+                    "managed_attempt_id": "",
+                    "handoff_state": "PREPARED_WAITING",
+                    "managed_executor": "managed_codex_exec",
+                    "handoff_actor": "execution-supervisor",
+                    "handoff_authorization_id": authorization_id,
+                    "superseded_interactive_run_id": str(exact_direct.get("run_id", "")),
+                }
+            )
+            atomic_write_json(request_store, requests)
+            waiting = register_controller_implementation_run(
+                project_name,
+                record,
+                queue_request_id=str(exact_request.get("request_id", "")),
+                authorization_id=authorization_id,
+                controller_run_id=str(exact_direct.get("run_id", "")),
+                authorization_claimed_at=str(exact_direct.get("claimed_at", "")),
+                authorization_expires_at=str(exact_direct.get("expires_at", "")),
+                authorization_mode="expired_interactive_unavailability_handoff",
+                initial_wait_reason=reason,
+                initial_wait_reason_code=reason_code,
+                initial_availability=availability,
+                initial_app_server_status=app_server_status,
+                run_id=continuity_run_id,
+                _lock_held=True,
+            )
+            exact_direct.update(
+                {
+                    "status": "REVOKED",
+                    "revoked_at": observed_now.isoformat(),
+                    "revocation_reason": "EXPIRED_INTERACTIVE_EXECUTOR_UNAVAILABLE",
+                    "replacement_continuity_run_id": waiting.run_id,
+                }
+            )
+            _discard_lease_verifier(exact_direct)
+            exact_request["handoff_state"] = "MANAGED_WAITING"
+            atomic_write_json(interactive_store, interactive)
+            atomic_write_json(request_store, requests)
+
+        append_history(
+            project_name,
+            {
+                "event_id": str(uuid4()),
+                "event_type": "expired_interactive_implementation_waiting",
+                "actor": "execution-supervisor",
+                "requirement_id": requirement_id,
+                "request_id": str(request.get("request_id", "")),
+                "revoked_run_id": str(direct_run.get("run_id", "")),
+                "run_id": waiting.run_id,
+                "wait_reason_code": reason_code,
+                "retry_after": waiting.retry_after,
+                "app_server_status": app_server_status,
+                "safe_detail": app_server_detail,
+                "idempotency_key": (
+                    f"expired-interactive-waiting:{project_name}:{direct_run.get('run_id', '')}"
+                ),
+            },
+        )
+        return {
+            "state": WAITING_FOR_EXECUTOR,
+            "run_id": waiting.run_id,
+            "controller_run_id": str(direct_run.get("run_id", "")),
+            "request_id": str(request.get("request_id", "")),
+            "retry_after": waiting.retry_after,
+            "wait_reason_code": reason_code,
+        }
+
     def prepare_managed_implementation_attempt(
         self,
         project_name: str,
@@ -3354,9 +5276,13 @@ class WorkflowController:
                 "summary": str(terminal.get("evidence", {}).get("summary", "")),
                 "controller_run_id": str(terminal.get("run_id", "")),
             }
-        decision = self.next_action(project_name)
-        if decision.next_role not in {"Engineer", "QA"}:
-            raise ValueError(f"Managed attempt gate is not satisfied: {decision.next_role}")
+        # The managed request, continuity run, canonical requirement/tasks,
+        # authorization lineage, source fingerprints, and terminal evidence
+        # have all been revalidated above.  Do not consult the project-wide
+        # next-action router here: an unrelated pending PM proposal is ordered
+        # ahead of claimed implementation work for the operator UI, but it is
+        # not a governance change and must not invalidate an already-authorized
+        # exact managed attempt after a quota wait.
         return {
             "state": "READY_FOR_FRESH_CLAIM",
             "project_name": project_name,
@@ -3375,7 +5301,14 @@ class WorkflowController:
         A queue request's first durable terminal resolution is immutable; later
         continuity or controller failures cannot rewrite that outcome.
         """
-        from workspace import _load_implementation_runs, _save_implementation_runs, next_event
+        from workspace import (
+            _load_implementation_runs,
+            _save_implementation_runs,
+            _worker_process_alive,
+            load_requirement_document,
+            load_task_document,
+            next_event,
+        )
 
         preclaim_failure_events = {
             "worker_spawn_failed",
@@ -3390,6 +5323,7 @@ class WorkflowController:
         request_transition_count = 0
         queue_events: list[dict[str, str]] = []
         correction_events: list[dict[str, str]] = []
+        supersession_events: list[dict[str, str]] = []
         with project_lock(project_name):
             continuity_runs = _load_implementation_runs(project_name)
             controller_runs = load_json(
@@ -3400,12 +5334,39 @@ class WorkflowController:
             request_changed = False
             now = utc_now()
             first_terminal_by_request: dict[str, dict[str, Any]] = {}
-            for event in read_history(project_name, limit=1_000_000):
-                if event.get("event_type") != "codex_work_resolved":
-                    continue
-                request_id = str(event.get("request_id", ""))
-                if request_id:
-                    first_terminal_by_request.setdefault(request_id, event)
+            completed_evidence_by_run: dict[str, dict[str, Any]] = {}
+            final_completed_evidence_by_requirement: dict[str, list[dict[str, Any]]] = {}
+            history_events = read_history(project_name, limit=1_000_000)
+            for event in history_events:
+                event_type = str(event.get("event_type", ""))
+                if event_type == "codex_work_resolved":
+                    request_id = str(event.get("request_id", ""))
+                    if request_id:
+                        first_terminal_by_request.setdefault(request_id, event)
+                elif (
+                    event_type == "implementation_evidence_recorded"
+                    and str(event.get("status", "")).upper() == "COMPLETED"
+                ):
+                    run_id = str(event.get("run_id", ""))
+                    if run_id:
+                        completed_evidence_by_run.setdefault(run_id, event)
+                    requirement_id = str(event.get("requirement_id", ""))
+                    remaining = event.get("remaining_task_numbers")
+                    if requirement_id and isinstance(remaining, list) and not remaining:
+                        final_completed_evidence_by_requirement.setdefault(
+                            requirement_id, []
+                        ).append(event)
+
+            requirement_statuses = {
+                item.id: item.status
+                for item in load_requirement_document(project_name).all_requirements
+            }
+            task_statuses_by_requirement: dict[str, list[str]] = {}
+            for task in load_task_document(project_name).tasks:
+                for requirement_id in task.requirements:
+                    task_statuses_by_requirement.setdefault(requirement_id, []).append(
+                        task.status
+                    )
 
             terminal_request_statuses = {
                 "COMPLETED", "BLOCKED", "FAILED", "CANCELLED", "DISMISSED"
@@ -3470,6 +5431,224 @@ class WorkflowController:
                 # Terminal queue outcomes are immutable. In particular, a late
                 # stale-worker failure must not overwrite completed work.
                 if request is not None and request.get("status") in terminal_request_statuses:
+                    first_terminal = first_terminal_by_request.get(request_id)
+                    replacement_run_id = str(
+                        (first_terminal or {}).get("implementation_run_id", "")
+                    )
+                    replacement = next(
+                        (
+                            item for item in controller_runs
+                            if item.get("run_id") == replacement_run_id
+                            and item.get("requirement_id") == continuity.get("requirement_id")
+                            and item.get("status") == "COMPLETED"
+                        ),
+                        None,
+                    )
+                    replacement_evidence = completed_evidence_by_run.get(
+                        replacement_run_id
+                    )
+                    continuity_status = str(continuity.get("status", "")).upper()
+                    attempts = continuity.get("executor_attempts", [])
+                    superseded_summary = (
+                        "Obsolete managed continuity superseded by the queue "
+                        "request's verified completed implementation."
+                    )
+                    output_paths = [
+                        str(continuity.get(field, "")).strip()
+                        for field in ("output_path", "log_path")
+                    ]
+                    no_unmatched_output = (
+                        (
+                            not str(continuity.get("summary", "")).strip()
+                            if continuity_status == "NEEDS_INSPECTION"
+                            else str(continuity.get("summary", "")) == superseded_summary
+                        )
+                        and not continuity.get("evidence")
+                        and not continuity.get("completed_task_numbers")
+                        and isinstance(attempts, list)
+                        and all(
+                            isinstance(item, dict)
+                            and int(item.get("input_tokens", 0) or 0) == 0
+                            and int(item.get("output_tokens", 0) or 0) == 0
+                            for item in attempts
+                        )
+                        and all(
+                            path
+                            and Path(path).is_file()
+                            and Path(path).stat().st_size == 0
+                            for path in output_paths
+                        )
+                    )
+                    later_completion_candidates: list[
+                        tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
+                    ] = []
+                    if (
+                        continuity_status
+                        in {"NEEDS_INSPECTION", "WORKER_INFRASTRUCTURE_FAILURE", "SUPERSEDED"}
+                        and requirement_statuses.get(str(continuity.get("requirement_id", "")))
+                        == "DONE"
+                        and task_statuses_by_requirement.get(
+                            str(continuity.get("requirement_id", ""))
+                        )
+                        and all(
+                            status == "DONE"
+                            for status in task_statuses_by_requirement.get(
+                                str(continuity.get("requirement_id", "")), []
+                            )
+                        )
+                    ):
+                        for evidence_event in final_completed_evidence_by_requirement.get(
+                            str(continuity.get("requirement_id", "")), []
+                        ):
+                            candidate_run_id = str(evidence_event.get("run_id", ""))
+                            candidate_run = next(
+                                (
+                                    item
+                                    for item in controller_runs
+                                    if item.get("run_id") == candidate_run_id
+                                    and item.get("requirement_id")
+                                    == continuity.get("requirement_id")
+                                    and item.get("status") == "COMPLETED"
+                                ),
+                                None,
+                            )
+                            candidate_request = next(
+                                (
+                                    item
+                                    for item in requests
+                                    if item.get("requirement_id")
+                                    == continuity.get("requirement_id")
+                                    and item.get("status") == "COMPLETED"
+                                    and item.get("implementation_run_id")
+                                    == candidate_run_id
+                                ),
+                                None,
+                            )
+                            if (
+                                candidate_run is not None
+                                and candidate_request is not None
+                                and candidate_run_id != controller_run_id
+                                and str(evidence_event.get("recorded_at", ""))
+                                > str(continuity.get("created_at", ""))
+                            ):
+                                later_completion_candidates.append(
+                                    (evidence_event, candidate_run, candidate_request)
+                                )
+
+                    later_completion = (
+                        later_completion_candidates[0]
+                        if len(later_completion_candidates) == 1
+                        else None
+                    )
+                    output_path = str(continuity.get("output_path", "")).strip()
+                    output_is_empty = bool(
+                        output_path
+                        and (
+                            not Path(output_path).exists()
+                            or (
+                                Path(output_path).is_file()
+                                and Path(output_path).stat().st_size == 0
+                            )
+                        )
+                    )
+                    attempts_are_empty = (
+                        not attempts
+                        or (
+                            isinstance(attempts, list)
+                            and all(
+                                isinstance(item, dict)
+                                and int(item.get("input_tokens", 0) or 0) == 0
+                                and int(item.get("output_tokens", 0) or 0) == 0
+                                and not bool(item.get("substantive_work_began", False))
+                                for item in attempts
+                            )
+                        )
+                    )
+                    cross_request_supersession = (
+                        later_completion is not None
+                        and continuity_status
+                        in {"NEEDS_INSPECTION", "WORKER_INFRASTRUCTURE_FAILURE", "SUPERSEDED"}
+                        and not _worker_process_alive(
+                            int(continuity.get("worker_pid", 0) or 0)
+                        )
+                        and not str(continuity.get("summary", "")).strip()
+                        and not continuity.get("evidence")
+                        and not continuity.get("completed_task_numbers")
+                        and output_is_empty
+                        and attempts_are_empty
+                    )
+                    verified_supersession = (
+                        continuity_status in {"NEEDS_INSPECTION", "SUPERSEDED"}
+                        and first_terminal is not None
+                        and str(first_terminal.get("status", "")).upper() == "COMPLETED"
+                        and str(first_terminal.get("requirement_id", ""))
+                        == str(continuity.get("requirement_id", ""))
+                        and str(request.get("requirement_id", ""))
+                        == str(continuity.get("requirement_id", ""))
+                        and replacement_run_id
+                        and replacement_run_id != controller_run_id
+                        and str(request.get("implementation_run_id", ""))
+                        == replacement_run_id
+                        and replacement is not None
+                        and replacement_evidence is not None
+                        and str(replacement_evidence.get("requirement_id", ""))
+                        == str(continuity.get("requirement_id", ""))
+                        and continuity.get("worker_pid") is None
+                        and no_unmatched_output
+                    )
+                    if cross_request_supersession:
+                        evidence_event, replacement, replacement_request = later_completion
+                        replacement_run_id = str(evidence_event.get("run_id", ""))
+                        first_terminal = first_terminal_by_request.get(
+                            str(replacement_request.get("request_id", ""))
+                        )
+                        verified_supersession = True
+                    if verified_supersession:
+                        supersession_key = (
+                            f"managed-continuity-superseded:{request_id}:"
+                            f"{continuity.get('run_id', '')}:{replacement_run_id}"
+                        )
+                        if continuity_status in {
+                            "NEEDS_INSPECTION", "WORKER_INFRASTRUCTURE_FAILURE"
+                        }:
+                            completed_at = str(replacement.get("completed_at", "")) or now
+                            continuity.update(
+                                {
+                                    "status": "SUPERSEDED",
+                                    "summary": superseded_summary,
+                                    "error": "",
+                                    "finished_at": completed_at,
+                                    "heartbeat_at": completed_at,
+                                    "worker_pid": None,
+                                    "gate_outcome": "superseded_by_verified_terminal_delivery",
+                                }
+                            )
+                            continuity["events"] = next_event(
+                                continuity.get("events", []),
+                                "managed_continuity_superseded",
+                                replacement_run_id=replacement_run_id,
+                                first_terminal_event_id=str(
+                                    first_terminal.get("event_id", "")
+                                ),
+                            )
+                            continuity_changed = True
+                        supersession_events.append(
+                            {
+                                "request_id": request_id,
+                                "requirement_id": str(
+                                    continuity.get("requirement_id", "")
+                                ),
+                                "run_id": str(continuity.get("run_id", "")),
+                                "replacement_run_id": replacement_run_id,
+                                "replacement_request_id": str(
+                                    replacement_request.get("request_id", "")
+                                ) if cross_request_supersession else request_id,
+                                "first_terminal_event_id": str(
+                                    first_terminal.get("event_id", "")
+                                ),
+                                "idempotency_key": supersession_key,
+                            }
+                        )
                     resolution_key = str(request.get("resolution_idempotency_key", ""))
                     if (
                         request.get("resolution_source") == "managed_terminal_reconciliation"
@@ -3614,7 +5793,39 @@ class WorkflowController:
                     **event,
                 },
             )
+        for event in supersession_events:
+            append_history(
+                project_name,
+                {
+                    "event_id": str(uuid4()),
+                    "event_type": "managed_continuity_superseded",
+                    "actor": "deterministic-controller-reconciliation",
+                    **event,
+                },
+            )
         return request_transition_count + int(continuity_changed)
+
+    def reconcile_unsupported_model_inspection(
+        self,
+        project_name: str,
+        run_id: str,
+        *,
+        replacement_run_id: str,
+        authorization_proposal_id: str,
+        authorization_proposal_revision: int,
+    ) -> dict[str, Any]:
+        """Apply the exact approved Task 466 compatibility reconciliation."""
+        from workspace import reconcile_unsupported_model_inspection
+
+        reconciled = reconcile_unsupported_model_inspection(
+            run_id,
+            replacement_run_id=replacement_run_id,
+            authorization_proposal_id=authorization_proposal_id,
+            authorization_proposal_revision=authorization_proposal_revision,
+        )
+        if reconciled.project_name != project_name:
+            raise ValueError("Reconciled run belongs to a different project")
+        return asdict(reconciled)
 
     def record_implementation_evidence(
         self,
@@ -3836,6 +6047,7 @@ class WorkflowController:
                     status="DONE",
                     requirements=task.requirements,
                     body=task.body,
+                    task_type_explicit=task.task_type_explicit,
                 )
             updated_tasks.append(task)
         remaining = sorted(
@@ -3907,6 +6119,7 @@ class WorkflowController:
                     status="DONE",
                     requirements=task.requirements,
                     body=task.body,
+                    task_type_explicit=task.task_type_explicit,
                 )
             updated_tasks.append(task)
         records = [
@@ -3971,6 +6184,7 @@ class WorkflowController:
                     status="SUPERSEDED",
                     requirements=task.requirements,
                     body=task.body.rstrip() + note,
+                    task_type_explicit=task.task_type_explicit,
                 )
             tasks.append(task)
         if superseded:

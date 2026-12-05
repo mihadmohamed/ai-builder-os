@@ -1,0 +1,147 @@
+{
+  "browser": "Chromium via Playwright",
+  "browser_plugin": "Absent: Browser plugin and browser skill not listed",
+  "url": "loopback-only prototype server",
+  "checks": [
+    {
+      "viewport": "desktop",
+      "route": "experiments",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "desktop",
+      "route": "specification",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "desktop",
+      "route": "comparison",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "desktop",
+      "route": "guardrails",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "desktop",
+      "route": "promotion",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "desktop",
+      "route": "monitoring",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "desktop",
+      "route": "unavailable",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "desktop",
+      "route": "retained",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "desktop",
+      "interactions": [
+        "search empty state",
+        "status filter",
+        "open comparison",
+        "adoption review preview dialog",
+        "three guardrail outcomes block adoption",
+        "monitoring regression recommendation",
+        "unavailable recovery"
+      ],
+      "console_errors": []
+    },
+    {
+      "viewport": "mobile",
+      "route": "experiments",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "mobile",
+      "route": "specification",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "mobile",
+      "route": "comparison",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "mobile",
+      "route": "guardrails",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "mobile",
+      "route": "promotion",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "mobile",
+      "route": "monitoring",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "mobile",
+      "route": "unavailable",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "mobile",
+      "route": "retained",
+      "identity": true,
+      "nonblank": true,
+      "no_horizontal_overflow": true
+    },
+    {
+      "viewport": "mobile",
+      "interactions": [
+        "search empty state",
+        "status filter",
+        "open comparison",
+        "adoption review preview dialog",
+        "three guardrail outcomes block adoption",
+        "monitoring regression recommendation",
+        "unavailable recovery"
+      ],
+      "console_errors": []
+    }
+  ],
+  "application_end_to_end_tested": false,
+  "candidate_execution_tested": false
+}

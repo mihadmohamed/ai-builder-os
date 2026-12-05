@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>R138 private phone deployment mockup</title>
+  <link rel="stylesheet" href="prototype.css" />
+  <style>.approved-mobile{width:540px;background:#fff;border:1px solid var(--line);border-radius:8px;overflow:hidden;box-shadow:0 18px 50px #14254b18}.approved-mobile header{height:54px;padding:0 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}.approved-mobile header strong{font-size:12px}.approved-mobile header span{font-size:9px;color:var(--muted)}.approved-mobile img{display:block;width:100%}@media(max-width:720px){.approved-mobile{width:540px;flex:none}}</style>
+</head>
+<body>
+  <div class="route-bar"><span class="lock">●</span><strong>Private Tailnet</strong><code>/deployments/</code><span>Reboot-safe Mac service</span></div>
+  <header class="global"><strong>AI Builder OS</strong><nav><a>Workspace</a><a>Open project</a><a>Inbox</a><a>New project</a></nav><label>⌕&nbsp; Search projects, files, or agents...</label><i>JD</i></header>
+  <header class="project"><strong>AI Builder OS⌄</strong><nav><a>Agents</a><a>Requirements</a><a>Delivery</a><a>Quality</a><a>Deploy</a><a class="selected">Operations</a></nav></header>
+
+  <main class="desktop-view">
+    <div class="crumb">Operations <b>›</b> Private web console</div>
+    <section class="heading"><div><h1>AI Builder OS on your private devices</h1><p>The production web console is served by the Mac and available only through the existing Tailnet route.</p></div><aside><strong>Private route</strong><span>Controller-authoritative · read-only operations</span></aside></section>
+    <nav class="destinations" aria-label="Operations destinations">
+      <a><small>DEPLOY</small><strong>Deployments</strong><span>Health, history, logs and recovery</span><b>›</b></a>
+      <a><small>OPERATIONS</small><strong>Local intelligence</strong><span>Capability evidence and eligibility</span><b>›</b></a>
+      <a class="active"><small>OPERATIONS</small><strong>Execution graphs</strong><span>Nodes, checkpoints and exceptions</span><b>›</b></a>
+    </nav>
+    <section class="workspace"><header><div><h2>Execution graphs</h2><p>Exact approved R130 surface · stable private deep link</p></div><span>Controller-authoritative</span></header><img src="../r130/execution-graphs-desktop.png" alt="Approved R130 execution graph desktop workspace" /></section>
+  </main>
+
+  <main class="phone-view">
+    <section class="phone"><div class="phone-status"><span>9:41</span><span>● ● ◼</span></div><header><button>☰</button><strong>AI Builder OS</strong><i>JD</i></header><div class="mobile-route"><span class="lock">●</span> Private Tailnet <code>/deployments/</code></div><div class="phone-body"><div class="crumb">Operations</div><h1>Choose a workspace</h1><p>Private Mac service · read-only operational views</p><nav class="mobile-destinations"><a><b>Deployments</b><span>Health, history, logs and recovery</span><em>›</em></a><a><b>Local intelligence</b><span>Capability evidence and eligibility</span><em>›</em></a><a class="active"><b>Execution graphs</b><span>Nodes, checkpoints and exceptions</span><em>›</em></a></nav><aside class="private-note"><strong>Private access</strong><p>This service is available only to authorised devices on the existing Tailnet. No public or LAN route is created.</p></aside></div></section>
+    <section class="approved-mobile"><header><strong>Approved execution-graph mobile states</strong><span>Overview · node detail</span></header><img src="../r130/execution-graphs-mobile.png" alt="Approved R130 execution graph mobile overview and detail" /></section>
+  </main>
+
+  <main class="state-view unavailable-view"><section class="state-card"><span class="state-icon">i</span><h1>Execution evidence is unavailable</h1><p>The private console is healthy, but no compatible controller graph projection is currently available.</p><dl><div><dt>Console</dt><dd>Healthy</dd></div><div><dt>Authority</dt><dd>Controller read-only</dd></div><div><dt>Reason</dt><dd><code>NO_EXECUTION_GRAPH_RUNTIME</code></dd></div><div><dt>Safe behavior</dt><dd>No cached or invented graph is shown</dd></div></dl><aside>Deployments and Local intelligence remain available. This page cannot start, retry, approve or mutate work.</aside></section></main>
+
+  <main class="state-view recovery-view"><section class="state-card failure"><span class="state-icon">!</span><h1>Candidate release was not promoted</h1><p>The new web-console candidate failed its private-route health check. The installed release remains live.</p><dl><div><dt>Live service</dt><dd>Previous release · healthy</dd></div><div><dt>Candidate</dt><dd>Stopped</dd></div><div><dt>Private route</dt><dd>Unchanged</dd></div><div><dt>Other applications</dt><dd>Hearth and Career Coach healthy</dd></div></dl><aside>No persistent data, Caddy route or Tailnet boundary was changed. Review bounded logs before a separately approved retry.</aside></section></main>
+
+  <script>
+    const view = new URLSearchParams(location.search).get('view');
+    if (view) document.body.dataset.view = view;
+  </script>
+</body>
+</html>

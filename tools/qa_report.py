@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import argparse
+import os
+import signal
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-from project_registry import resolve_project
+try:
+    from tools.project_registry import resolve_project
+except ModuleNotFoundError:
+    from project_registry import resolve_project
 SUMMARY_PATTERN = re.compile(r"^SUMMARY:\s+(\d+)/(\d+)\s+passing$")
 FAIL_PATTERN = re.compile(r"^CASE\s+(\S+):\s+FAIL$")
 
@@ -26,13 +31,19 @@ def resolve_runner(project_name: str, mode: str) -> Path | None:
     return None
 
 
-def run_runner(runner_path: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, str(runner_path)],
-        cwd=runner_path.parent.parent,
-        text=True,
-        capture_output=True,
-    )
+def run_runner(runner_path: Path, *, timeout: float = 180) -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, str(runner_path)]
+    process = subprocess.Popen(command, cwd=runner_path.parent.parent, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired:
+        # Only terminate the process group created for this validation attempt.
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        return subprocess.CompletedProcess(command, 124, "", "QA runner timed out; validation is blocked.")
 
 
 def parse_report(output: str) -> tuple[tuple[int, int] | None, list[str]]:
@@ -54,7 +65,7 @@ def parse_report(output: str) -> tuple[tuple[int, int] | None, list[str]]:
 
 
 def reliability_statement(summary: tuple[int, int] | None, return_code: int) -> str:
-    if return_code != 0 and summary is None:
+    if return_code != 0:
         return "Low confidence: the validation path did not complete cleanly."
 
     if summary is None:
@@ -121,7 +132,7 @@ def main() -> int:
         print("- FAIL: no parseable pass/fail summary was found")
     else:
         passed, total = summary
-        status = "PASS" if completed.returncode == 0 else "FAIL"
+        status = "PASS" if completed.returncode == 0 and passed == total and total > 0 and not failures else "FAIL"
         print(f"- {status}: {passed}/{total} passing ({args.mode})")
 
     print("Key failures:")
@@ -141,14 +152,14 @@ def main() -> int:
     else:
         print("- No clear failure signal in the current eval run.")
 
-    print(f"Confidence in system reliability: {reliability_statement(summary, completed.returncode)}")
+    print(f"Confidence in system reliability: {reliability_statement(summary, completed.returncode or int(bool(failures)))}")
 
     if args.show_runner_output:
         print()
         print("Raw runner output:")
         print(combined_output or "<no output>")
 
-    return completed.returncode
+    return completed.returncode or int(summary is None or summary[1] == 0 or summary[0] != summary[1] or bool(failures))
 
 
 if __name__ == "__main__":

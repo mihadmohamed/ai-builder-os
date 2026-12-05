@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 from typing import Any
@@ -29,15 +31,19 @@ SAFE_REFERENCE_FIELDS = (
     "variant",
     "confidence",
     "provenance",
+    "relationship",
+    "lineage_identity",
 )
 MAX_SOURCE_BYTES = 64_000
 MAX_REFERENCES = 50
 TASK_PLAN_HISTORY_MAX_REFERENCES = 12
 LEGACY_HISTORY_SELECTION_POLICY = "chronological-first-50.v1"
-TASK_PLAN_HISTORY_SELECTION_POLICY = "target-aware-newest-first.v1"
+TASK_PLAN_HISTORY_SELECTION_POLICY = "target-aware-newest-first.v2"
 LINEAGE_ID_FIELDS = (
     "proposal_id",
     "authorization_proposal_id",
+    "authorization_id",
+    "parent_proposal_id",
     "retry_authorization_id",
     "request_id",
     "origin_request_id",
@@ -50,12 +56,17 @@ TARGET_ID_FIELDS = ("requirement_id", "review_target_id")
 TARGET_TEXT_FIELDS = ("summary", "intent", "approval_summary", "task", "blocking_reason")
 EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
 SECRET_RE = re.compile(r"(?i)\b(api[_ -]?key|token|password|secret)\s*[:=]\s*\S+")
+BEARER_RE = re.compile(r"(?i)\bbearer\s+\S+")
+PRIVATE_PATH_RE = re.compile(r"(?<!\w)/(?:Users|home)/[^\s,;]+")
 
 
 def _redact(value: Any) -> Any:
     if not isinstance(value, str):
         return value
-    return SECRET_RE.sub(r"\1=[REDACTED]", EMAIL_RE.sub("[REDACTED_EMAIL]", value))
+    value = EMAIL_RE.sub("[REDACTED_EMAIL]", value)
+    value = SECRET_RE.sub(r"\1=[REDACTED]", value)
+    value = BEARER_RE.sub("Bearer [REDACTED]", value)
+    return PRIVATE_PATH_RE.sub("[REDACTED_PRIVATE_PATH]", value)
 
 
 def _safe_reference(payload: dict[str, Any]) -> dict[str, Any]:
@@ -67,7 +78,12 @@ def _safe_reference(payload: dict[str, Any]) -> dict[str, Any]:
     return reference
 
 
-def _history_reference(event: dict[str, Any]) -> dict[str, Any]:
+def _history_reference(event: dict[str, Any], *, relationship: str = "") -> dict[str, Any]:
+    lineage_identity = ",".join(
+        f"{field}:{str(event.get(field, '')).strip()}"
+        for field in LINEAGE_ID_FIELDS
+        if str(event.get(field, "")).strip()
+    )
     return _safe_reference(
         {
             "id": event.get("event_id", ""),
@@ -76,6 +92,8 @@ def _history_reference(event: dict[str, Any]) -> dict[str, Any]:
             "status": event.get("status", ""),
             "occurred_at": event.get("recorded_at", ""),
             "requirement_id": event.get("requirement_id", ""),
+            "relationship": relationship,
+            "lineage_identity": lineage_identity,
         }
     )
 
@@ -106,31 +124,155 @@ def _mentions_exact_target(event: dict[str, Any], target_ids: set[str]) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class _TaskPlanHistorySelection:
+    references: list[dict[str, Any]]
+    available: bool
+    unavailable_reason: str
+    source_total_count: int
+    scanned_count: int
+    relevant_count: int
+    relevant_omitted_count: int
+    lineage_omitted_count: int
+    source_truncated_count: int = 0
+
+
+def _event_order(history: list[dict[str, Any]], index: int) -> tuple[str, str, int]:
+    event = history[index]
+    raw = str(event.get("recorded_at", "")).strip()
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        timestamp = parsed.astimezone(timezone.utc).isoformat()
+    except ValueError:
+        timestamp = ""
+    return timestamp, str(event.get("event_id", "")), index
+
+
 def _target_aware_history(
     history: list[dict[str, Any]], target_ids: set[str]
-) -> tuple[list[dict[str, Any]], int]:
-    """Select exact target and linked authorization events without inferring missing identity."""
-    selected_indexes = {
-        index for index, event in enumerate(history) if _mentions_exact_target(event, target_ids)
-    }
-    lineage_ids = set().union(*(_event_lineage_ids(history[index]) for index in selected_indexes)) if selected_indexes else set()
-    changed = True
-    while changed and lineage_ids:
-        changed = False
-        for index, event in enumerate(history):
-            if index in selected_indexes or not lineage_ids.intersection(_event_lineage_ids(event)):
-                continue
-            selected_indexes.add(index)
-            lineage_ids.update(_event_lineage_ids(event))
-            changed = True
-    relevant = [history[index] for index in selected_indexes]
-    relevant.sort(
-        key=lambda event: (str(event.get("recorded_at", "")), str(event.get("event_id", ""))),
-        reverse=True,
-    )
-    bounded = relevant[:TASK_PLAN_HISTORY_MAX_REFERENCES]
+) -> _TaskPlanHistorySelection:
+    """Select complete-history exact lineage, reserving governance anchors before bounding."""
     safe_total = sum(bool(_history_reference(event)) for event in history)
-    return bounded, max(0, safe_total - len(bounded))
+    relevant_indexes: set[int] = set()
+    mandatory_relationships: dict[int, str] = {}
+    failure = ""
+
+    for target_id in sorted(target_ids):
+        direct = {
+            index for index, event in enumerate(history)
+            if _mentions_exact_target(event, {target_id})
+        }
+        if not direct:
+            failure = f"Mandatory lineage unavailable: no exact target anchor exists for {target_id}."
+            break
+        closure = set(direct)
+        lineage_ids = set().union(*(_event_lineage_ids(history[index]) for index in direct))
+        changed = True
+        while changed and lineage_ids:
+            changed = False
+            for index, event in enumerate(history):
+                if index in closure or not lineage_ids.intersection(_event_lineage_ids(event)):
+                    continue
+                closure.add(index)
+                lineage_ids.update(_event_lineage_ids(event))
+                changed = True
+        relevant_indexes.update(closure)
+
+        approval_candidates = [
+            index for index in closure
+            if history[index].get("event_type") == "pm_proposal_approved"
+        ]
+        if not approval_candidates:
+            failure = f"Mandatory lineage unavailable: no exact approved authorization is provable for {target_id}."
+            break
+        approval = max(approval_candidates, key=lambda index: _event_order(history, index))
+        proposal_id = str(history[approval].get("proposal_id", "")).strip()
+        if not proposal_id:
+            failure = f"Mandatory lineage unavailable: approved authorization identity is malformed for {target_id}."
+            break
+        source_candidates = [
+            index for index in closure
+            if history[index].get("event_type") == "pm_proposal_submitted"
+            and str(history[index].get("proposal_id", "")).strip() == proposal_id
+        ]
+        request_candidates = [
+            index for index in direct
+            if history[index].get("event_type") == "codex_work_requested"
+            and str(history[index].get("request_id", "")).strip()
+        ]
+        if not source_candidates or not request_candidates:
+            failure = f"Mandatory lineage unavailable: linked proposal source or work request is missing for {target_id}."
+            break
+        target_anchor = max(direct, key=lambda index: _event_order(history, index))
+        source_anchor = max(source_candidates, key=lambda index: _event_order(history, index))
+        request_anchor = max(request_candidates, key=lambda index: _event_order(history, index))
+        for index, relationship in (
+            (target_anchor, "mandatory_target"),
+            (approval, "mandatory_authorization"),
+            (source_anchor, "mandatory_proposal_source"),
+            (request_anchor, "mandatory_work_request"),
+        ):
+            raw_timestamp = str(history[index].get("recorded_at", "")).strip()
+            try:
+                datetime.fromisoformat(raw_timestamp.replace("Z", "+00:00"))
+            except ValueError:
+                failure = f"Mandatory lineage unavailable: malformed anchor timestamp for {target_id}."
+                break
+            if not str(history[index].get("event_id", "")).strip():
+                failure = f"Mandatory lineage unavailable: malformed anchor identity for {target_id}."
+                break
+            mandatory_relationships[index] = relationship
+        if failure:
+            break
+
+    mandatory_indexes = set(mandatory_relationships)
+    mandatory_event_ids = [str(history[index].get("event_id", "")).strip() for index in mandatory_indexes]
+    if not failure and len(mandatory_event_ids) != len(set(mandatory_event_ids)):
+        failure = "Mandatory lineage unavailable: anchor identity is ambiguous."
+    if not failure and len(mandatory_indexes) > TASK_PLAN_HISTORY_MAX_REFERENCES:
+        failure = (
+            "Mandatory lineage overflow: governance anchors exceed the 12-reference task-plan cap."
+        )
+    if failure:
+        return _TaskPlanHistorySelection(
+            references=[], available=False, unavailable_reason=failure,
+            source_total_count=len(history), scanned_count=len(history),
+            relevant_count=len(relevant_indexes),
+            relevant_omitted_count=len(relevant_indexes),
+            lineage_omitted_count=len(mandatory_indexes),
+        )
+
+    ordered_mandatory = sorted(mandatory_indexes, key=lambda index: _event_order(history, index), reverse=True)
+    fill = sorted(relevant_indexes - mandatory_indexes, key=lambda index: _event_order(history, index), reverse=True)
+    selected = ordered_mandatory + fill[: TASK_PLAN_HISTORY_MAX_REFERENCES - len(ordered_mandatory)]
+    references = [
+        _history_reference(
+            history[index],
+            relationship=mandatory_relationships.get(index, "lineage_context"),
+        )
+        for index in selected
+    ]
+    references = [reference for reference in references if reference]
+    lineage_omitted = len(mandatory_indexes) - sum(
+        index in mandatory_indexes for index in selected
+    )
+    if lineage_omitted:
+        return _TaskPlanHistorySelection(
+            references=[], available=False,
+            unavailable_reason="Mandatory lineage overflow: a required anchor was omitted.",
+            source_total_count=len(history), scanned_count=len(history),
+            relevant_count=len(relevant_indexes), relevant_omitted_count=len(relevant_indexes),
+            lineage_omitted_count=lineage_omitted,
+        )
+    return _TaskPlanHistorySelection(
+        references=references, available=True, unavailable_reason="",
+        source_total_count=len(history), scanned_count=len(history),
+        relevant_count=len(relevant_indexes),
+        relevant_omitted_count=max(0, len(relevant_indexes) - len(references)),
+        lineage_omitted_count=0,
+    )
 
 
 def _load_optional_records(evidence_root: Path, relative_path: str) -> list[dict[str, Any]]:
@@ -252,8 +394,9 @@ def build_pm_mode_evidence(
     from control_plane.storage import project_path, read_history
     from workspace import list_approvals, list_implementation_runs
 
-    history = read_history(project_name, limit=200)
     target_ids = {item.strip() for item in target_requirement_ids if item.strip()}
+    complete_task_plan_history = mode == "task_plan" and bool(target_ids)
+    history = read_history(project_name, limit=None if complete_task_plan_history else 200)
     filtered_history = []
     for event in history:
         if mode == "outcome_review" and event.get("event_type") in {
@@ -273,10 +416,19 @@ def build_pm_mode_evidence(
     history_selection_policy = LEGACY_HISTORY_SELECTION_POLICY
     history_omitted_count = max(0, len(filtered_history) - MAX_REFERENCES)
     selected_history = filtered_history
+    task_plan_selection: _TaskPlanHistorySelection | None = None
     if mode == "task_plan" and target_ids:
-        selected_history, history_omitted_count = _target_aware_history(history, target_ids)
+        task_plan_selection = _target_aware_history(history, target_ids)
+        selected_history = []
+        history_omitted_count = max(
+            0, task_plan_selection.source_total_count - len(task_plan_selection.references)
+        )
         history_selection_policy = TASK_PLAN_HISTORY_SELECTION_POLICY
-    history_refs = [item for item in (_history_reference(event) for event in selected_history) if item]
+    history_refs = (
+        task_plan_selection.references
+        if task_plan_selection is not None
+        else [item for item in (_history_reference(event) for event in selected_history) if item]
+    )
 
     implementation_refs = []
     for run in list_implementation_runs(project_name):
@@ -297,6 +449,13 @@ def build_pm_mode_evidence(
     implementation_refs = [item for item in implementation_refs if item][:MAX_REFERENCES]
 
     qa_refs: list[dict[str, Any]] = []
+    from workspace import latest_quality_review
+    qa_review = latest_quality_review(project_name)
+    if qa_review is not None:
+        qa_refs.append(_safe_reference({"id": qa_review.review_id,
+            "title": "Project QA baseline", "summary": qa_review.summary,
+            "status": qa_review.status, "occurred_at": qa_review.reviewed_at}))
+
     release_refs: list[dict[str, Any]] = []
     for approval in list_approvals(project_name):
         requirement_id = str(approval.payload.get("requirement_id", "")).strip()
@@ -337,21 +496,36 @@ def build_pm_mode_evidence(
         *,
         selection_policy: str = "bounded-first-50.v1",
         omitted_count: int | None = None,
+        available: bool | None = None,
+        unavailable_reason: str | None = None,
+        measurement: dict[str, int] | None = None,
     ) -> PMFirstPartyEvidenceSource:
         bounded = refs[:MAX_REFERENCES]
+        measured = measurement or {}
+        resolved_available = bool(bounded) if available is None else available
         return PMFirstPartyEvidenceSource(
             kind=kind,
             configured=True,
-            available=bool(bounded),
+            available=resolved_available,
             source_id=f"canonical:{kind}",
             owner="AI Builder OS canonical product state",
             privacy_boundary="Safe canonical fields only",
             references=bounded,
             selection_policy=selection_policy,
             omitted_count=max(0, len(refs) - len(bounded)) if omitted_count is None else omitted_count,
+            source_total_count=measured.get("source_total_count", 0),
+            scanned_count=measured.get("scanned_count", 0),
+            relevant_count=measured.get("relevant_count", 0),
+            relevant_omitted_count=measured.get("relevant_omitted_count", 0),
+            lineage_omitted_count=measured.get("lineage_omitted_count", 0),
+            source_truncated_count=measured.get("source_truncated_count", 0),
             reference_payload_size=_serialized_size(bounded),
             measurement_provenance="Exact UTF-8 bytes of canonical JSON serialization of privacy-filtered references.",
-            unavailable_reason="" if bounded else empty,
+            unavailable_reason=(
+                unavailable_reason
+                if unavailable_reason is not None
+                else "" if resolved_available else empty
+            ),
         )
 
     optional_sources = _optional_sources(project_path(project_name))
@@ -381,6 +555,22 @@ def build_pm_mode_evidence(
             "No matching canonical history is available.",
             selection_policy=history_selection_policy,
             omitted_count=history_omitted_count,
+            available=task_plan_selection.available if task_plan_selection is not None else None,
+            unavailable_reason=(
+                task_plan_selection.unavailable_reason
+                if task_plan_selection is not None else None
+            ),
+            measurement=(
+                {
+                    "source_total_count": task_plan_selection.source_total_count,
+                    "scanned_count": task_plan_selection.scanned_count,
+                    "relevant_count": task_plan_selection.relevant_count,
+                    "relevant_omitted_count": task_plan_selection.relevant_omitted_count,
+                    "lineage_omitted_count": task_plan_selection.lineage_omitted_count,
+                    "source_truncated_count": task_plan_selection.source_truncated_count,
+                }
+                if task_plan_selection is not None else None
+            ),
         ),
         "implementation": canonical("implementation", implementation_refs, "Implementation evidence is unavailable."),
         "qa": canonical("qa", qa_refs, "QA evidence is unavailable."),

@@ -17,10 +17,30 @@ from .model import (
     RiskLevel,
     TaskType,
 )
+from local_intelligence import (
+    HardwarePressure,
+    EligibilityDecision,
+    EligibilityState,
+    LocalResourceCoordinator,
+    LocalHardwareObservation,
+    LocalModelProfile,
+    ProfileState,
+    ShadowEvaluationRecord,
+    SuccessfulOutcomeMetrics,
+    TaskCapabilityProfile,
+    discover_local_hardware,
+    evaluate_eligibility,
+    profile_from_observation,
+)
 
 __all__ = [
     "Availability", "ExecutionAttempt", "ExecutionManager", "ExecutionPolicy",
     "ExecutionRequest", "ExecutionResult", "ExecutorDescriptor", "ExecutorTier",
     "InMemoryAttemptStore", "CuratedContext", "curate_context", "RiskLevel", "TaskType",
     "CodexExecutor", "DeterministicWorker", "LocalModelExecutor",
+    "HardwarePressure", "LocalHardwareObservation", "LocalModelProfile",
+    "EligibilityDecision", "EligibilityState", "LocalResourceCoordinator",
+    "ProfileState", "ShadowEvaluationRecord", "SuccessfulOutcomeMetrics",
+    "TaskCapabilityProfile", "discover_local_hardware", "evaluate_eligibility",
+    "profile_from_observation",
 ]

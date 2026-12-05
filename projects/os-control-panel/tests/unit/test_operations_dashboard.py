@@ -165,6 +165,7 @@ class OperationsDashboardTests(unittest.TestCase):
             "Agent Performance",
             "Tool Usage",
             "Learning Progress",
+            "Context Packages",
             "System Activity",
         ):
             self.assertIn(label, source)
@@ -184,6 +185,7 @@ class OperationsDashboardTests(unittest.TestCase):
             "Combines live-agent runs and file-backed workflow events",
             "Inspect eval cases",
             "View full case payload",
+            "Tasks still marked TODO or IN_PROGRESS.",
         ):
             self.assertIn(description_fragment, source)
 
@@ -215,7 +217,7 @@ class OperationsDashboardTests(unittest.TestCase):
             workspace.InboxItem("clarification", "Blocked", "", "alpha", "blocked", "1", ""),
             workspace.InboxItem("finding", "Routed", "", "alpha", "routed", "2", ""),
         ]
-        review = SimpleNamespace(status="PASS")
+        review = SimpleNamespace(status="PASS", review_id="canonical-qa-id")
         with patch("workspace.load_agent_traces", return_value=[]), patch(
             "workspace.workflow_inbox_items", return_value=inbox
         ), patch("workspace.active_approvals", return_value=[]), patch(
@@ -233,6 +235,7 @@ class OperationsDashboardTests(unittest.TestCase):
         self.assertEqual(health.blocked_items, 1)
         self.assertEqual(health.routed_items, 1)
         self.assertEqual(health.quality_status, "PASS")
+        self.assertEqual(health.quality_review_id, "canonical-qa-id")
         self.assertIn("write_product_state", snapshot.high_risk_tools)
         self.assertIn("publish_to_github", snapshot.high_risk_tools)
 
